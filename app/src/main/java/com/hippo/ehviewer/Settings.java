@@ -1555,11 +1555,19 @@ public class Settings {
 
     public static final String KEY_DOWNLOAD_TIMEOUT = "download_timeout";
 
-    public static int DEFAULT_DOWNLOAD_TIMEOUT = 0;
+    public static int DEFAULT_DOWNLOAD_TIMEOUT = 10;
 
     public static int getDownloadTimeout() {
-        int size = getIntFromStr(KEY_DOWNLOAD_TIMEOUT, DEFAULT_DOWNLOAD_TIMEOUT);
-        return Math.max(size, DEFAULT_DOWNLOAD_TIMEOUT);
+        int timeout = getIntFromStr(KEY_DOWNLOAD_TIMEOUT, DEFAULT_DOWNLOAD_TIMEOUT);
+        return timeout < 0 ? DEFAULT_DOWNLOAD_TIMEOUT : timeout;
+    }
+
+    /**
+     * 实际用来中断卡住请求的秒数。0 表示沿用默认 10 秒，避免 OkHttp 把 0 当成不限时。
+     */
+    public static int getEffectiveDownloadTimeout() {
+        int timeout = getDownloadTimeout();
+        return timeout <= 0 ? DEFAULT_DOWNLOAD_TIMEOUT : timeout;
     }
 
     public static void setDownloadTimeout(int value) {
