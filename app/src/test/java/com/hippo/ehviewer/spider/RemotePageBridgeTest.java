@@ -30,9 +30,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
-/** A failed bridge copy takes its just-published page back off the share (#150). */
+/** A copy counts only once the share has stored it; a failed one leaves the share as it was (#150). */
 @RunWith(RobolectricTestRunner.class)
 @Config(application = android.app.Application.class,
         shadows = {RemotePageBridgeTest.ShadowSpiderDen.class},
@@ -52,7 +53,7 @@ public class RemotePageBridgeTest {
     private static final class RecordingStorage implements GallerySpiderStorage {
         final List<String> calls = new ArrayList<>();
         boolean writeFails;
-        boolean openFails;
+        boolean flushFails;
 
         @Override
         public boolean prepareDir() {
@@ -89,10 +90,7 @@ public class RemotePageBridgeTest {
                 @Override public void release() {}
 
                 @Override
-                public OutputStream open() throws IOException {
-                    if (openFails) {
-                        throw new IOException("could not even open");
-                    }
+                public OutputStream open() {
                     return new OutputStream() {
                         private int written;
 
@@ -102,13 +100,19 @@ public class RemotePageBridgeTest {
                                 throw new IOException("share went away mid-copy");
                             }
                         }
+
+                        @Override
+                        public void flush() throws IOException {
+                            if (flushFails) {
+                                throw new IOException("share refused the page");
+                            }
+                            calls.add("flush:" + index);
+                        }
                     };
                 }
 
                 @Override
-                public void close() {
-                    calls.add("close:" + index);
-                }
+                public void close() {}
             };
         }
 
@@ -131,36 +135,29 @@ public class RemotePageBridgeTest {
     }
 
     @Test
-    public void aFailedPhoneCopyTakesThePublishedNameBackOff() {
+    public void aPhoneCopyCountsOnceTheShareStoredIt() {
+        RemotePageBridge bridge = new RemotePageBridge(gallery, gallery.gid);
+
+        assertTrue(bridge.copyFromPhone(0, storage));
+
+        assertEquals(Arrays.asList("open:0.jpg", "flush:0"), storage.calls);
+    }
+
+    @Test
+    public void aPageTheShareRefusesIsNotReportedAsCopied() {
+        storage.flushFails = true;
+        RemotePageBridge bridge = new RemotePageBridge(gallery, gallery.gid);
+
+        assertFalse(bridge.copyFromPhone(0, storage));
+    }
+
+    @Test
+    public void aCutPhoneCopyLeavesTheShareAsItWas() {
         storage.writeFails = true;
         RemotePageBridge bridge = new RemotePageBridge(gallery, gallery.gid);
 
         assertFalse(bridge.copyFromPhone(0, storage));
 
-        assertTrue("the partial publish must be deleted: " + storage.calls,
-                storage.calls.contains("remove:0"));
-        assertTrue("delete must come after the publishing close",
-                storage.calls.indexOf("close:0") < storage.calls.indexOf("remove:0"));
-    }
-
-    @Test
-    public void aFailureBeforeOpeningDeletesNothing() {
-        storage.openFails = true;
-        RemotePageBridge bridge = new RemotePageBridge(gallery, gallery.gid);
-
-        assertFalse(bridge.copyFromPhone(0, storage));
-
-        assertEquals("nothing was published, nothing to take back: " + storage.calls,
-                -1, storage.calls.indexOf("remove:0"));
-    }
-
-    @Test
-    public void aSuccessfulPhoneCopyIsNotDeleted() {
-        RemotePageBridge bridge = new RemotePageBridge(gallery, gallery.gid);
-
-        assertTrue(bridge.copyFromPhone(0, storage));
-
-        assertEquals("no removeImage for a good copy: " + storage.calls,
-                -1, storage.calls.indexOf("remove:0"));
+        assertEquals("nothing to store or delete", Arrays.asList("open:0.jpg"), storage.calls);
     }
 }

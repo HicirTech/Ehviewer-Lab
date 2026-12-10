@@ -17,6 +17,7 @@ import com.hippo.lib.yorozuya.IOUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
@@ -214,7 +215,7 @@ public final class SmbGalleryFiles {
         }
     }
 
-    /** Failed-download cleanup: the pipe's close publishes even a truncated page. */
+    /** Failed-download cleanup: SpiderQueen rejects a text error page only after storing it. */
     public static boolean deleteImage(@NonNull GalleryInfo info, int index) {
         consumeWrite(info.gid, index);
         try {
@@ -367,7 +368,6 @@ public final class SmbGalleryFiles {
     @NonNull
     static OutputStream openAtomicOutputStream(@NonNull SmbFile dir, @NonNull String name,
                                                long gid) throws IOException {
-        final SmbFile target = new SmbFile(dir, name);
         final SmbFile temp = new SmbFile(dir, SmbTempFiles.nameFor(name));
         final OutputStream out =
                 new java.io.BufferedOutputStream(temp.getOutputStream(), SMB_IO_BUFFER);
@@ -396,22 +396,37 @@ public final class SmbGalleryFiles {
                 }
                 closed = true;
                 out.close();
-                try {
-                    temp.renameTo(target, true);
-                    // Patched, not re-listed: this runs once per page.
-                    SmbGalleryDirectory.noteWritten(gid, name);
-                } catch (Throwable e) {
-                    // Uncertain what the folder holds now — forget, do not guess.
-                    SmbGalleryDirectory.invalidateListing(gid);
-                    try {
-                        temp.delete();
-                    } catch (Throwable ignored) {
-                        // Stale temporaries are skipped by readers and swept later.
-                    }
-                    throw new IOException("Failed to publish " + name, e);
-                }
+                publish(temp, dir, name, gid);
             }
         };
+    }
+
+    /** A failed write throws before the rename, so the name never holds part of a file. */
+    private static void writeAtomically(@NonNull SmbFile dir, @NonNull String name, long gid,
+                                        @NonNull byte[] bytes) throws IOException {
+        SmbFile temp = new SmbFile(dir, SmbTempFiles.nameFor(name));
+        try (OutputStream out = temp.getOutputStream()) {
+            out.write(bytes);
+        }
+        publish(temp, dir, name, gid);
+    }
+
+    private static void publish(@NonNull SmbFile temp, @NonNull SmbFile dir, @NonNull String name,
+                                long gid) throws IOException {
+        try {
+            temp.renameTo(new SmbFile(dir, name), true);
+            // Patched, not re-listed: this runs once per page.
+            SmbGalleryDirectory.noteWritten(gid, name);
+        } catch (Throwable e) {
+            // Uncertain what the folder holds now — forget, do not guess.
+            SmbGalleryDirectory.invalidateListing(gid);
+            try {
+                temp.delete();
+            } catch (Throwable ignored) {
+                // Stale temporaries are skipped by readers and swept later.
+            }
+            throw new IOException("Failed to publish " + name, e);
+        }
     }
 
     @Nullable
@@ -427,9 +442,6 @@ public final class SmbGalleryFiles {
             final SmbFile finalGalleryDir = SmbGalleryDirectory.getGalleryDir(info);
             final String finalName = SpiderDen.generateImageFilename(index, ext);
             return new OutputStreamPipe() {
-                private OutputStream os;
-                private ByteArrayOutputStream tee;
-
                 @Override
                 public void obtain() {
                 }
@@ -439,50 +451,24 @@ public final class SmbGalleryFiles {
                 }
 
                 @Override
-                public OutputStream open() throws IOException {
-                    if (os != null) {
-                        throw new IllegalStateException("Please close it first");
-                    }
-                    // Buffered here, not in SpiderQueen (upstream code, recurring merge conflict).
-                    os = openAtomicOutputStream(finalGalleryDir, finalName, info.gid);
-                    tee = new ByteArrayOutputStream();
-                    return new java.io.FilterOutputStream(os) {
+                public OutputStream open() {
+                    // In memory until flush(): SpiderQueen times out a download that waits for the share.
+                    return new ByteArrayOutputStream() {
                         @Override
-                        public void write(int b) throws IOException {
-                            out.write(b);
-                            if (tee != null) {
-                                tee.write(b);
+                        public void flush() throws IOException {
+                            // A pause makes SpiderQueen flush the part it has.
+                            if (Thread.currentThread().isInterrupted()) {
+                                throw new InterruptedIOException("Paused before the end of " + finalName);
                             }
-                        }
-
-                        @Override
-                        public void write(@NonNull byte[] b, int off, int len) throws IOException {
-                            out.write(b, off, len);
-                            if (tee != null) {
-                                tee.write(b, off, len);
-                            }
+                            byte[] page = toByteArray();
+                            writeAtomically(finalGalleryDir, finalName, info.gid, page);
+                            rememberWrite(info.gid, index, page);
                         }
                     };
                 }
 
                 @Override
                 public void close() {
-                    OutputStream stream = os;
-                    ByteArrayOutputStream copy = tee;
-                    os = null;
-                    tee = null;
-                    if (stream == null) {
-                        return;
-                    }
-                    try {
-                        // The atomic publish happens inside close(); only a published page may echo.
-                        stream.close();
-                        if (copy != null && copy.size() > 0) {
-                            rememberWrite(info.gid, index, copy.toByteArray());
-                        }
-                    } catch (IOException e) {
-                        Log.w(TAG, "SMB page publish failed gid=" + info.gid + " idx=" + index, e);
-                    }
                 }
             };
         } catch (Throwable e) {

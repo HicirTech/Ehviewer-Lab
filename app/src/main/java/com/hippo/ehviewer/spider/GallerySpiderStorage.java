@@ -32,7 +32,10 @@ public interface GallerySpiderStorage {
     /** True if anything was deleted. */
     boolean removeImage(int index);
 
-    /** {@code extension} may lack its leading dot; null lets the backend pick one. */
+    /**
+     * {@code extension} may lack its leading dot; null lets the backend pick one.
+     * A page is stored by flush(); closing without one stores nothing.
+     */
     @Nullable
     OutputStreamPipe openImageOutputStreamPipe(int index, @Nullable String extension);
 

@@ -58,8 +58,6 @@ public final class RemotePageBridge {
             return false;
         }
         OutputStreamPipe osPipe = null;
-        boolean copied = false;
-        boolean opened = false;
         try {
             // Extension from the bytes: a re-download may come back in a different format.
             BitmapFactory.Options options = new BitmapFactory.Options();
@@ -80,9 +78,8 @@ public final class RemotePageBridge {
             osPipe.obtain();
             pipe.obtain();
             java.io.OutputStream os = osPipe.open();
-            opened = true;
             IOUtils.copy(pipe.open(), os);
-            copied = true;
+            os.flush();
             return true;
         } catch (Throwable e) {
             Log.w(TAG, "Could not put the cached page on the share gid=" + info.gid
@@ -92,10 +89,6 @@ public final class RemotePageBridge {
             if (osPipe != null) {
                 osPipe.close();
                 osPipe.release();
-                if (opened && !copied) {
-                    // The pipe publishes even a truncated page on close.
-                    remote.removeImage(index);
-                }
             }
             pipe.close();
             pipe.release();
@@ -133,8 +126,6 @@ public final class RemotePageBridge {
             }
             OutputStreamPipe osPipe = null;
             InputStream is = null;
-            boolean copied = false;
-            boolean opened = false;
             try {
                 osPipe = remote.openImageOutputStreamPipe(index, extension);
                 if (osPipe == null) {
@@ -143,9 +134,8 @@ public final class RemotePageBridge {
                 osPipe.obtain();
                 is = file.openInputStream();
                 java.io.OutputStream os = osPipe.open();
-                opened = true;
                 IOUtils.copy(is, os);
-                copied = true;
+                os.flush();
                 return true;
             } catch (Throwable e) {
                 Log.w(TAG, "Could not put the phone's copy of page " + index
@@ -156,9 +146,6 @@ public final class RemotePageBridge {
                 if (osPipe != null) {
                     osPipe.close();
                     osPipe.release();
-                    if (opened && !copied) {
-                        remote.removeImage(index);
-                    }
                 }
             }
         }
