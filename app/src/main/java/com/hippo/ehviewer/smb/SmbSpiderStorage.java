@@ -67,7 +67,15 @@ public final class SmbSpiderStorage implements GallerySpiderStorage {
 
     @Override
     public boolean removeImage(int index) {
-        return SmbGalleryFiles.deleteImage(info, index);
+        // jcifs drops the connection all threads share when an interrupted one sends a request.
+        boolean paused = Thread.interrupted();
+        try {
+            return SmbGalleryFiles.deleteImage(info, index);
+        } finally {
+            if (paused) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @Nullable

@@ -11,6 +11,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.hippo.ehviewer.Settings;
@@ -29,6 +30,9 @@ import org.robolectric.annotation.RealObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -73,6 +77,7 @@ public class SmbGalleryFilesTest {
     @Implements(SmbFile.class)
     public static class ShadowSmbFile {
         static boolean renameFails;
+        static boolean nextWriteFails;
 
         @RealObject SmbFile real;
 
@@ -85,7 +90,16 @@ public class SmbGalleryFilesTest {
         protected OutputStream getOutputStream() {
             ByteArrayOutputStream sink = new ByteArrayOutputStream();
             written.put(real.getPath(), sink);
-            return sink;
+            return new FilterOutputStream(sink) {
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    if (nextWriteFails) {
+                        nextWriteFails = false;
+                        throw new IOException("interrupted");
+                    }
+                    out.write(b, off, len);
+                }
+            };
         }
 
         @Implementation
@@ -115,6 +129,7 @@ public class SmbGalleryFilesTest {
         events.clear();
         written.clear();
         ShadowSmbFile.renameFails = false;
+        ShadowSmbFile.nextWriteFails = false;
     }
 
     @Test
@@ -206,11 +221,49 @@ public class SmbGalleryFilesTest {
     }
 
     @Test
-    public void aFailedPublishLeavesNoEcho() throws Exception {
+    public void aFailedPublishReachesTheCallerAndLeavesNoEcho() {
         GalleryInfo failed = com.hippo.ehviewer.storage.NetworkStorage.lookupKey(44L, "Failed");
         ShadowSmbFile.renameFails = true;
-        writePageThroughPipe(failed, 0, "never published");
+        assertThrows(IOException.class, () -> writePageThroughPipe(failed, 0, "never published"));
         assertNull(SmbGalleryFiles.openSmbInputStreamPipe(failed, 0));
+    }
+
+    @Test
+    public void aPageWaitsInMemoryUntilItIsFlushed() throws Exception {
+        com.hippo.streampipe.OutputStreamPipe pipe =
+                SmbGalleryFiles.openSmbOutputStreamPipe(gallery, 0, ".jpg");
+        pipe.obtain();
+        OutputStream out = pipe.open();
+        out.write("half a page".getBytes(StandardCharsets.UTF_8));
+        assertTrue("the download must not wait for the share: " + written, written.isEmpty());
+        pipe.close();
+        pipe.release();
+        assertTrue("a cut download reached the share: " + written + events,
+                written.isEmpty() && events.isEmpty());
+        assertNull(SmbGalleryFiles.openSmbInputStreamPipe(gallery, 0));
+    }
+
+    @Test
+    public void aPageCutByAPauseIsNotPublished() {
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedIOException.class,
+                    () -> writePageThroughPipe(gallery, 0, "half a page"));
+            assertTrue("the pause must still be seen", Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertTrue("half a page reached the share: " + written + events,
+                written.isEmpty() && events.isEmpty());
+    }
+
+    /** A pause fails one SMB request; the ones after it, such as a close, work again. */
+    @Test
+    public void aFailedWriteIsNotPublishedByTheClose() {
+        ShadowSmbFile.nextWriteFails = true;
+        assertThrows(IOException.class, () -> writePageThroughPipe(gallery, 0, "cut off"));
+        assertTrue("part of a page got its name: " + events, events.isEmpty());
+        assertNull(SmbGalleryFiles.openSmbInputStreamPipe(gallery, 0));
     }
 
     @Test
@@ -261,9 +314,14 @@ public class SmbGalleryFilesTest {
                 SmbGalleryFiles.openSmbOutputStreamPipe(info, index, ".jpg");
         assertNotNull(pipe);
         pipe.obtain();
-        pipe.open().write(payload.getBytes(StandardCharsets.UTF_8));
-        pipe.close();
-        pipe.release();
+        try {
+            OutputStream out = pipe.open();
+            out.write(payload.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } finally {
+            pipe.close();
+            pipe.release();
+        }
     }
 
     @Test
