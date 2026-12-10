@@ -2,10 +2,14 @@ package com.hippo.ehviewer.smb;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.hippo.ehviewer.Settings;
+import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.storage.NetworkStorageSettings;
 import com.hippo.streampipe.InputStreamPipe;
 
 import org.junit.After;
@@ -13,7 +17,10 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,11 +28,40 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.util.Collections;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import jcifs.smb.SmbFile;
 
 /** Preview bytes live in a bounded memory buffer; the disk shim dies with its pipe (#129). */
 @RunWith(RobolectricTestRunner.class)
-@Config(application = android.app.Application.class)
+@Config(application = android.app.Application.class,
+        shadows = {SmbPreviewCacheTest.ShadowSmbFile.class,
+                   SmbPreviewCacheTest.ShadowSmbGalleryDirectory.class},
+        instrumentedPackages = {"jcifs.smb", "com.hippo.ehviewer.smb"})
 public class SmbPreviewCacheTest {
+
+    static volatile InputStream pageOnShare;
+
+    @Implements(SmbGalleryDirectory.class)
+    public static class ShadowSmbGalleryDirectory {
+        @Implementation
+        protected static Set<String> galleryFilenames(GalleryInfo info) {
+            return Collections.singleton("00000001.jpg");
+        }
+    }
+
+    @Implements(SmbFile.class)
+    public static class ShadowSmbFile {
+        @Implementation
+        protected InputStream getInputStream() {
+            return pageOnShare;
+        }
+    }
 
     private File shimDir;
     private File legacyDir;
@@ -150,6 +186,46 @@ public class SmbPreviewCacheTest {
                 SmbPreviewCache.pipeFor(1001L, 0));
         assertNotNull("a gid the target starts with went with the eviction",
                 SmbPreviewCache.pipeFor(10L, 0));
+    }
+
+    @Test
+    public void leavingTheGalleryEndsARunningReadWithoutAnInterrupt() throws Exception {
+        Settings.initialize(RuntimeEnvironment.getApplication());
+        Settings.putString(NetworkStorageSettings.KEY_SMB_HOST, "192.0.2.7");
+        Settings.putString(NetworkStorageSettings.KEY_SMB_SHARE_NAME, "share");
+        Settings.putString(SmbConcurrency.KEY_IMAGE, "1");
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch left = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        AtomicInteger reads = new AtomicInteger();
+        pageOnShare = new InputStream() {
+            @Override
+            public int read() {
+                throw new AssertionError("read byte by byte");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                reading.countDown();
+                try {
+                    left.await();
+                } catch (InterruptedException e) {
+                    interrupted.set(true);
+                }
+                return reads.incrementAndGet() < 4 ? len : -1;
+            }
+        };
+
+        SmbPreviewCache.prefetchGallery(7L, "Left", 1);
+        assertTrue(reading.await(5, TimeUnit.SECONDS));
+        SmbPreviewCache.cancelGallery(7L);
+        left.countDown();
+        // One worker here, so this runs after the read has ended.
+        SmbPreviewCache.prefetchExecutor().submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+        assertFalse("the read was interrupted", interrupted.get());
+        assertEquals("the read went on after the gallery was left", 1, reads.get());
+        assertNull("part of a page was buffered", SmbPreviewCache.pipeFor(7L, 0));
     }
 
     @Test

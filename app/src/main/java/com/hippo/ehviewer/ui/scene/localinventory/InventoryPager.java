@@ -153,7 +153,7 @@ final class InventoryPager {
         return TimeUnit.SECONDS.toMillis(STALL_TIMEOUT_S);
     }
 
-    /** jcifs timeouts need a global context rebuild, so the listing runs on a throwaway thread. */
+    /** jcifs timeouts need a global context rebuild, so the listing runs out on a throwaway thread. */
     @NonNull
     private Ordering buildOrderingBounded(@NonNull SortMode mode) throws Exception {
         ExecutorService pool = Executors.newSingleThreadExecutor(r -> {
@@ -165,7 +165,6 @@ final class InventoryPager {
         try {
             return fut.get(STALL_TIMEOUT_S, TimeUnit.SECONDS);
         } catch (TimeoutException te) {
-            fut.cancel(true);
             throw shareTimeout();
         } catch (ExecutionException ee) {
             if (ee.getCause() instanceof IOException) {
@@ -173,7 +172,7 @@ final class InventoryPager {
             }
             throw ee;
         } finally {
-            pool.shutdownNow();
+            pool.shutdown();
         }
     }
 
