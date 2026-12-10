@@ -2160,7 +2160,7 @@ public final class SpiderQueen implements Runnable {
                 .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-                .addInterceptor(interceptor)
+                .addNetworkInterceptor(interceptor)
                 .addNetworkInterceptor(chain -> applyHttp1ReadTimeout(chain, timeoutSeconds))
                 .build();
         return new IdleTimeoutClient(client, interceptor.timedOut);
