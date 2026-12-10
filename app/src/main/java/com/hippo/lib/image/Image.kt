@@ -47,7 +47,20 @@ class Image private constructor(
             val total = memory?.size ?: source.available()
             var simpleSize: Int? = null
             if (total > 10485760) {
-                simpleSize = total / 10485760 + 1
+                // 先看宽高。雪碧图又宽又矮，按文件大小抽样会让 CSS 位移和像素对不齐。
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                if (memory != null) {
+                    BitmapFactory.decodeByteArray(memory, 0, total, bounds)
+                } else {
+                    val channel = (source as FileInputStream).channel
+                    val mark = channel.position()
+                    BitmapFactory.decodeStream(source, null, bounds)
+                    channel.position(mark)
+                }
+                val safeScreenHeight = screenHeight.coerceAtLeast(1)
+                if (bounds.outHeight > safeScreenHeight) {
+                    simpleSize = total / 10485760 + 1
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val src = ImageDecoder.createSource(
@@ -63,12 +76,17 @@ class Image private constructor(
                                 if (hardware) ALLOCATOR_DEFAULT else ALLOCATOR_SOFTWARE
                             // Sadly we must use software memory since we need copy it to tile buffer, fuck glgallery
                             // Idk it will cause how much performance regression
+                            val safeScreenWidth = screenWidth.coerceAtLeast(1)
+                            val safeScreenHeight = screenHeight.coerceAtLeast(1)
                             val screenSize = min(
-                                info.size.width / screenWidth,
-                                info.size.height / screenHeight
+                                info.size.width / safeScreenWidth,
+                                info.size.height / safeScreenHeight
                             ).coerceAtLeast(1)
+                            // 矮图保持 1:1，位移才能按 CSS 像素裁切。只有高于屏幕的大图才按文件大小抽样。
+                            val fileSample =
+                                if (info.size.height > safeScreenHeight) (simpleSize ?: 1) else 1
                             decoder.setTargetSampleSize(
-                                max(screenSize, simpleSize ?: 1)
+                                max(screenSize, fileSample)
                             )
                             // Don't
                         }
