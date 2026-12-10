@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.smb;
 
 import com.hippo.ehviewer.storage.GalleryTargets;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -23,12 +24,14 @@ import org.robolectric.annotation.Implements;
 public class SmbSpiderStorageTest {
 
     static boolean listingConsulted;
+    static boolean listingInterrupted;
 
     @Implements(SmbGalleryDirectory.class)
     public static class ShadowSmbGalleryDirectory {
         @Implementation
         protected static java.util.Set<String> galleryFilenames(GalleryInfo info) {
             listingConsulted = true;
+            listingInterrupted = Thread.currentThread().isInterrupted();
             return new java.util.HashSet<>();
         }
     }
@@ -84,5 +87,18 @@ public class SmbSpiderStorageTest {
         SmbSpiderStorage.createIfTarget(info(), GID).removeImage(0);
 
         assertTrue("the cleanup must look the published page up", listingConsulted);
+    }
+
+    @Test
+    public void aPauseDoesNotInterruptTheCleanup() {
+        GalleryTargets.mark(GID);
+        Thread.currentThread().interrupt();
+        try {
+            SmbSpiderStorage.createIfTarget(info(), GID).removeImage(0);
+            assertTrue("the worker must still see the pause", Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertFalse("the listing was sent by an interrupted thread", listingInterrupted);
     }
 }
