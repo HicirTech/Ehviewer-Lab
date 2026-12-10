@@ -18,8 +18,11 @@ import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.storage.NetworkStorageSettings;
 
+import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
@@ -27,15 +30,19 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -78,12 +85,27 @@ public class SmbGalleryFilesTest {
     public static class ShadowSmbFile {
         static boolean renameFails;
         static boolean nextWriteFails;
+        static Runnable duringWrite = () -> {};
+        static Runnable duringRename = () -> {};
+        static Runnable duringRead = () -> {};
+        static byte[] content = {};
 
         @RealObject SmbFile real;
 
         @Implementation
         protected boolean exists() {
             return true;
+        }
+
+        @Implementation
+        protected InputStream getInputStream() {
+            return new FilterInputStream(new ByteArrayInputStream(content)) {
+                @Override
+                public int read(byte[] b, int off, int len) throws IOException {
+                    duringRead.run();
+                    return in.read(b, off, len);
+                }
+            };
         }
 
         @Implementation
@@ -97,6 +119,7 @@ public class SmbGalleryFilesTest {
                         nextWriteFails = false;
                         throw new IOException("interrupted");
                     }
+                    duringWrite.run();
                     out.write(b, off, len);
                 }
             };
@@ -107,6 +130,7 @@ public class SmbGalleryFilesTest {
             if (renameFails) {
                 throw new jcifs.smb.SmbException(0xC0000022, false);
             }
+            duringRename.run();
             events.add("rename:" + real.getName() + "->" + dest.getName() + ":replace=" + replace);
         }
 
@@ -115,6 +139,9 @@ public class SmbGalleryFilesTest {
             events.add("delete:" + real.getName());
         }
     }
+
+    @Rule
+    public final TemporaryFolder shims = new TemporaryFolder();
 
     private final GalleryInfo gallery = com.hippo.ehviewer.storage.NetworkStorage.lookupKey(42L, "Answer");
 
@@ -130,6 +157,26 @@ public class SmbGalleryFilesTest {
         written.clear();
         ShadowSmbFile.renameFails = false;
         ShadowSmbFile.nextWriteFails = false;
+        ShadowSmbFile.duringWrite = () -> {};
+        ShadowSmbFile.duringRename = () -> {};
+        ShadowSmbFile.duringRead = () -> {};
+    }
+
+    @After
+    public void tearDown() {
+        Thread.interrupted();
+        ReflectionHelpers.setStaticField(SmbShims.class, "sDir", null);
+    }
+
+    /** Interrupts this test's thread and fails when the request runs on it. */
+    private static Runnable pauseThisThread() {
+        Thread worker = Thread.currentThread();
+        return () -> {
+            worker.interrupt();
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("the pause reached the request");
+            }
+        };
     }
 
     @Test
@@ -255,6 +302,53 @@ public class SmbGalleryFilesTest {
         }
         assertTrue("half a page reached the share: " + written + events,
                 written.isEmpty() && events.isEmpty());
+    }
+
+    @Test
+    public void aPauseDuringTheWriteStoresNothing() {
+        ShadowSmbFile.duringWrite = pauseThisThread();
+        assertThrows(InterruptedIOException.class, () -> writePageThroughPipe(gallery, 0, "whole page"));
+        assertTrue("the pause must still be seen", Thread.interrupted());
+        assertEquals("only the temporary may be touched: " + events, 1, events.size());
+        assertTrue(events.get(0).startsWith("delete:00000001.jpg."));
+        assertNull(SmbGalleryFiles.openSmbInputStreamPipe(gallery, 0));
+    }
+
+    @Test
+    public void aPauseDuringTheRenameLeavesAWholePage() throws Exception {
+        ShadowSmbFile.duringRename = pauseThisThread();
+        writePageThroughPipe(gallery, 0, "whole page");
+        assertTrue("the pause must still be seen", Thread.interrupted());
+        assertEquals("note:42:00000001.jpg", events.get(1));
+        assertNotNull("the stored page must be readable", SmbGalleryFiles.openSmbInputStreamPipe(gallery, 0));
+    }
+
+    @Test
+    public void aPauseDoesNotReachTheSpiderInfo() throws Exception {
+        ShadowSmbFile.duringWrite = pauseThisThread();
+        ShadowSmbFile.duringRename = pauseThisThread();
+        try (OutputStream out = SmbGalleryFiles.openSpiderInfoOutputStream(gallery)) {
+            out.write("VERSION2".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+        assertTrue("the pause must still be seen", Thread.interrupted());
+        assertEquals(Collections.singletonList("rename:.ehviewer.tmp->.ehviewer:replace=true"), events);
+    }
+
+    @Test
+    public void closingTheReaderDoesNotReachThePageBeingRead() throws Exception {
+        ReflectionHelpers.setStaticField(SmbShims.class, "sDir", shims.newFolder());
+        filenames.add("00000001.jpg");
+        ShadowSmbFile.content = "page bytes".getBytes(StandardCharsets.UTF_8);
+        ShadowSmbFile.duringRead = pauseThisThread();
+        com.hippo.streampipe.InputStreamPipe pipe = SmbGalleryFiles.openSmbInputStreamPipe(gallery, 0);
+        assertNotNull(pipe);
+        pipe.obtain();
+        InputStream page = pipe.open();
+        assertTrue("the interrupt must still be seen", Thread.interrupted());
+        assertEquals("page bytes", SmbGalleryFiles.readAll(page));
+        pipe.close();
+        pipe.release();
     }
 
     /** A pause fails one SMB request; the ones after it, such as a close, work again. */
