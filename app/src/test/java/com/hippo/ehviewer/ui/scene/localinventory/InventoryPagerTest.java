@@ -9,8 +9,10 @@ package com.hippo.ehviewer.ui.scene.localinventory;
 import com.hippo.ehviewer.storage.GalleryRef;
 import com.hippo.ehviewer.storage.SortMode;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import com.hippo.ehviewer.GetText;
 import com.hippo.ehviewer.R;
@@ -30,6 +32,9 @@ import org.robolectric.annotation.Implements;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** The paging data source (#99): slicing, lazy-vs-cached ordering, delete/rename maintenance. */
 @RunWith(RobolectricTestRunner.class)
@@ -44,12 +49,14 @@ public class InventoryPagerTest {
     static int listCalls;
     static int readCalls;
     static IOException listFailure;
+    static volatile Runnable onList;
 
     @Implements(SmbInventory.class)
     public static class ShadowSmbInventory {
         @Implementation
         protected static List<GalleryRef> listGalleryRefs() throws IOException {
             listCalls++;
+            onList.run();
             if (listFailure != null) {
                 throw listFailure;
             }
@@ -91,6 +98,7 @@ public class InventoryPagerTest {
         listCalls = 0;
         readCalls = 0;
         listFailure = null;
+        onList = () -> {};
         pager = new InventoryPager();
     }
 
@@ -158,6 +166,32 @@ public class InventoryPagerTest {
         assertEquals(1, page.data.size());
         assertEquals("the cached record must survive the rename", "Old", page.data.get(0).title);
         assertEquals(0, readCalls);
+    }
+
+    @Test
+    public void aListingGivenUpOnIsNotInterrupted() throws Exception {
+        CountDownLatch listing = new CountDownLatch(1);
+        CountDownLatch stall = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        onList = () -> {
+            listing.countDown();
+            try {
+                stall.await();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+            }
+            done.countDown();
+        };
+        Thread screen = new Thread(() -> assertThrows(InterruptedException.class,
+                () -> pager.loadPageBounded(SortMode.DOWNLOAD_DATE_DESC, 0, true)));
+        screen.start();
+        assertTrue(listing.await(5, TimeUnit.SECONDS));
+        screen.interrupt();
+        screen.join(5_000);
+        stall.countDown();
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        assertFalse("the listing was interrupted", interrupted.get());
     }
 
     @Test

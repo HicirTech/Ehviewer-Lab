@@ -1,14 +1,16 @@
 {
-  "version": "2.0.2.7-hl.5",
-  "versionCode": 23,
+  "version": "2.0.2.11-hl.1",
+  "versionCode": 24,
   "mustUpdate": false,
   "updateContent": {
-    "fileDownloadUrl": "https://github.com/HicirTech/Ehviewer-Lab/releases/tag/v2.0.2.7-hl.5",
-    "title": "EhViewer@Lab 2.0.2.7-hl.5",
+    "fileDownloadUrl": "https://github.com/HicirTech/Ehviewer-Lab/releases/tag/v2.0.2.11-hl.1",
+    "title": "EhViewer@Lab 2.0.2.11-hl.1",
     "content": [
-      "阅读时超分:设置里新增「Homelab」页,填上 homelab 超分服务的地址和密码并打开后,页面会换成更清晰的图,不保存",
-      "可以选目标分辨率:设备分辨率(默认)、2x、3x、4x",
-      "超分服务地址用局域网 IP 时可以用 http,用域名时必须用 https"
+      "跟进上游 EhViewer 2.0.2.11",
+      "下载超时改为连续多少秒没有新数据,默认 10 秒;失败后自动重试并换源",
+      "修复保存到共享时暂停会留下半张图的问题,以前留下的在阅读器里刷新那一页就会重新保存",
+      "修复暂停保存、关阅读器或离开详情页后,下载进度可能不再更新到共享的问题",
+      "从共享阅读时,保存或分享图片不再失败或闪退"
     ]
   }
 }

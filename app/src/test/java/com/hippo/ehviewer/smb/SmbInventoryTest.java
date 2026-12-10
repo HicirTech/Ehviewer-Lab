@@ -55,6 +55,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import jcifs.smb.SmbException;
 import jcifs.smb.SmbFile;
@@ -308,12 +309,21 @@ public class SmbInventoryTest {
         folderWithMetadata("1-A", 1L);
         folderWithMetadata("2-B", 2L);
         folderWithMetadata("3-C", 3L);
-        CountDownLatch never = new CountDownLatch(1);
-        onOpen = path -> never.await();
+        CountDownLatch stall = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        onOpen = path -> {
+            try {
+                stall.await();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+            }
+        };
         List<GalleryRef> refs = SmbInventory.listGalleryRefs();
         assertThrows(TimeoutException.class, () -> SmbInventory.readGalleryInfos(refs, 200));
+        stall.countDown();
         drainInventoryPool();
         assertEquals(Collections.singleton(rootPath + "1-A/" + SmbMetadata.METADATA_FILE), opened);
+        assertFalse("the running read was interrupted", interrupted.get());
     }
 
     @Test
@@ -350,11 +360,11 @@ public class SmbInventoryTest {
         folderWithMetadata("1-A", 1L);
         folderWithMetadata("2-B", 2L);
         List<GalleryRef> refs = SmbInventory.listGalleryRefs();
-        CountDownLatch never = new CountDownLatch(1);
-        onExists = path -> never.await();
+        CountDownLatch stall = new CountDownLatch(1);
+        onExists = path -> stall.await();
 
         assertThrows(TimeoutException.class, () -> SmbInventory.readMetadataMtimes(refs, 200));
-        onExists = path -> {};
+        stall.countDown();
         drainInventoryPool();
     }
 

@@ -98,7 +98,7 @@ public final class SmbPreviewCache {
     private static void dispatchPages(@NonNull GalleryInfo lookup, long gid, int count) {
         final AtomicInteger remaining = new AtomicInteger(count);
         for (int i = 0; i < count; i++) {
-            if (Thread.currentThread().isInterrupted() || !PREFETCHED_GIDS.contains(gid)) {
+            if (!PREFETCHED_GIDS.contains(gid)) {
                 break;
             }
             final int index = i;
@@ -149,14 +149,14 @@ public final class SmbPreviewCache {
         try {
             byte[] buf = new byte[16 * 1024];
             int n;
-            while ((n = in.read(buf)) > 0) {
+            while (PREFETCHED_GIDS.contains(lookup.gid) && (n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
             }
         } finally {
             IOUtils.closeQuietly(in);
         }
         byte[] bytes = out.toByteArray();
-        if (bytes.length == 0) {
+        if (bytes.length == 0 || !PREFETCHED_GIDS.contains(lookup.gid)) {
             return;
         }
         put(key, bytes);
@@ -210,7 +210,7 @@ public final class SmbPreviewCache {
     }
 
     public static void cancelGallery(long gid) {
-        // Drop the mark first so any task that slips past cancellation bails at its guard.
+        // Running reads stop at the missing mark: interrupting one would drop the shared connection.
         PREFETCHED_GIDS.remove(gid);
         List<Future<?>> list;
         synchronized (IN_FLIGHT) {
@@ -218,7 +218,7 @@ public final class SmbPreviewCache {
         }
         if (list != null) {
             for (Future<?> f : list) {
-                f.cancel(true);
+                f.cancel(false);
             }
         }
     }

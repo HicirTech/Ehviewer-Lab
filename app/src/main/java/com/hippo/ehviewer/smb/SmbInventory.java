@@ -393,7 +393,7 @@ public final class SmbInventory {
         return info;
     }
 
-    /** Cancels them all once none finishes for stallMillis. */
+    /** Drops the queued ones once none finishes for stallMillis; the running ones are never interrupted. */
     private static <T> void awaitAll(@NonNull java.util.concurrent.CompletionService<T> done,
                                      @NonNull List<java.util.concurrent.Future<T>> pending,
                                      long stallMillis, @NonNull String what, long t0)
@@ -409,7 +409,7 @@ public final class SmbInventory {
             }
         } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
             for (java.util.concurrent.Future<T> f : pending) {
-                f.cancel(true);
+                f.cancel(false);
             }
             throw e;
         }

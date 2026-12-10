@@ -96,7 +96,7 @@ public final class SmbGalleryFiles {
 
                 @Override
                 public void flush() throws IOException {
-                    out.flush();
+                    SmbUninterrupted.run(out::flush);
                 }
 
                 @Override
@@ -105,6 +105,10 @@ public final class SmbGalleryFiles {
                         return;
                     }
                     closed = true;
+                    SmbUninterrupted.run(this::publish);
+                }
+
+                private void publish() throws IOException {
                     out.close();
                     long tPub = SystemClock.elapsedRealtime();
                     try {
@@ -405,10 +409,17 @@ public final class SmbGalleryFiles {
     private static void writeAtomically(@NonNull SmbFile dir, @NonNull String name, long gid,
                                         @NonNull byte[] bytes) throws IOException {
         SmbFile temp = new SmbFile(dir, SmbTempFiles.nameFor(name));
-        try (OutputStream out = temp.getOutputStream()) {
-            out.write(bytes);
+        SmbUninterrupted.run(() -> {
+            try (OutputStream out = temp.getOutputStream()) {
+                out.write(bytes);
+            }
+        });
+        if (Thread.currentThread().isInterrupted()) {
+            // SpiderQueen would delete the page, and a resumed download may already count on it.
+            SmbUninterrupted.run(() -> SmbTempFiles.delete(temp));
+            throw new InterruptedIOException("Paused before storing " + name);
         }
-        publish(temp, dir, name, gid);
+        SmbUninterrupted.run(() -> publish(temp, dir, name, gid));
     }
 
     private static void publish(@NonNull SmbFile temp, @NonNull SmbFile dir, @NonNull String name,
@@ -517,6 +528,12 @@ public final class SmbGalleryFiles {
                     if (fis != null) {
                         throw new IllegalStateException("Please close it first");
                     }
+                    SmbUninterrupted.run(this::materialize);
+                    fis = new java.io.FileInputStream(tempFile);
+                    return fis;
+                }
+
+                private void materialize() throws IOException {
                     java.io.File dir = SmbShims.dir();
                     tempFile = java.io.File.createTempFile("smb_img_", null, dir);
                     InputStream remote = null;
@@ -534,8 +551,6 @@ public final class SmbGalleryFiles {
                     }
                     Log.i("SmbPerf", "materialize idx=" + index + " bytes=" + tempFile.length()
                             + " open=" + (tOpen - t0) + "ms copy=" + (SystemClock.elapsedRealtime() - tOpen) + "ms thr=" + Thread.currentThread().getName());
-                    fis = new java.io.FileInputStream(tempFile);
-                    return fis;
                 }
 
                 @Override

@@ -16,12 +16,17 @@ import androidx.annotation.Nullable;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.spider.GallerySpiderStorage;
 import com.hippo.ehviewer.storage.GalleryTargets;
+import com.hippo.lib.yorozuya.IOUtils;
 import com.hippo.streampipe.InputStreamPipe;
 import com.hippo.streampipe.OutputStreamPipe;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
+/** SpiderQueen interrupts its threads, so every request goes through {@link SmbUninterrupted}. */
 public final class SmbSpiderStorage implements GallerySpiderStorage {
 
     private static final String TAG = "SmbSpiderStorage";
@@ -40,13 +45,13 @@ public final class SmbSpiderStorage implements GallerySpiderStorage {
 
     @Override
     public boolean prepareDir() {
-        return SmbGalleryDirectory.prepareGalleryDir(info);
+        return SmbUninterrupted.call(() -> SmbGalleryDirectory.prepareGalleryDir(info));
     }
 
     @Nullable
     @Override
     public OutputStream openSpiderInfoOutputStream() {
-        return SmbGalleryFiles.openSpiderInfoOutputStream(info);
+        return SmbUninterrupted.call(() -> SmbGalleryFiles.openSpiderInfoOutputStream(info));
     }
 
     @Nullable
@@ -57,36 +62,44 @@ public final class SmbSpiderStorage implements GallerySpiderStorage {
             Log.w(TAG, "skip spider-info read on main thread gid=" + info.gid);
             return null;
         }
-        return SmbGalleryFiles.openSpiderInfoInputStream(info);
+        return SmbUninterrupted.call(() -> inMemory(SmbGalleryFiles.openSpiderInfoInputStream(info)));
+    }
+
+    /** Whole, so that parsing it sends no request. */
+    @Nullable
+    private InputStream inMemory(@Nullable InputStream remote) {
+        if (remote == null) {
+            return null;
+        }
+        try (InputStream in = remote) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            IOUtils.copy(in, bytes);
+            return new ByteArrayInputStream(bytes.toByteArray());
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to read SMB spider info gid=" + info.gid, e);
+            return null;
+        }
     }
 
     @Override
     public boolean containImage(int index) {
-        return SmbGalleryFiles.containImage(info, index);
+        return SmbUninterrupted.call(() -> SmbGalleryFiles.containImage(info, index));
     }
 
     @Override
     public boolean removeImage(int index) {
-        // jcifs drops the connection all threads share when an interrupted one sends a request.
-        boolean paused = Thread.interrupted();
-        try {
-            return SmbGalleryFiles.deleteImage(info, index);
-        } finally {
-            if (paused) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        return SmbUninterrupted.call(() -> SmbGalleryFiles.deleteImage(info, index));
     }
 
     @Nullable
     @Override
     public OutputStreamPipe openImageOutputStreamPipe(int index, @Nullable String extension) {
-        return SmbGalleryFiles.openSmbOutputStreamPipe(info, index, extension);
+        return SmbUninterrupted.call(() -> SmbGalleryFiles.openSmbOutputStreamPipe(info, index, extension));
     }
 
     @Nullable
     @Override
     public InputStreamPipe openImageInputStreamPipe(int index) {
-        return SmbGalleryFiles.openSmbInputStreamPipe(info, index);
+        return SmbUninterrupted.call(() -> SmbGalleryFiles.openSmbInputStreamPipe(info, index));
     }
 }
