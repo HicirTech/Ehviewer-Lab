@@ -720,6 +720,24 @@ public final class SpiderQueen implements Runnable {
         }
     }
 
+    /** Decodes a finished page for work ahead of the reader (#221); null when it is not stored yet. */
+    @Nullable
+    public Image decodeStored(int index) {
+        InputStreamPipe pipe = STATE_FINISHED == getPageState(index) ? mSpiderDen.openInputStreamPipe(index) : null;
+        if (pipe == null) {
+            return null;
+        }
+        pipe.obtain();
+        try (InputStream is = pipe.open()) {
+            return Image.decode(is, false);
+        } catch (IOException e) {
+            return null;
+        } finally {
+            pipe.close();
+            pipe.release();
+        }
+    }
+
     public boolean save(int index, @NonNull UniFile file) {
         int state = getPageState(index);
         if (STATE_FINISHED != state) {

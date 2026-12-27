@@ -7,6 +7,8 @@
 package com.hippo.ehviewer.homelab.sr;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.res.Resources;
@@ -17,6 +19,7 @@ import androidx.annotation.NonNull;
 
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.homelab.HomelabSettings;
+import com.hippo.lib.glview.image.ImageWrapper;
 import com.hippo.lib.image.Image;
 
 import org.junit.After;
@@ -27,16 +30,23 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Pages go to the homelab and the sharper copies come back to the reader, in memory only (#207). */
 @RunWith(RobolectricTestRunner.class)
@@ -45,13 +55,19 @@ import java.util.concurrent.TimeUnit;
 public class PageUpscalerTest {
 
     private static final int LONG_SIDE = 200;
+    private static final long SETTLE_MS = 200;
 
     private final List<Integer> mDelivered = Collections.synchronizedList(new ArrayList<>());
     private final List<Image> mImages = Collections.synchronizedList(new ArrayList<>());
+    /** The reader's view keeps its pages alive. */
+    private final List<ImageWrapper> mInView = Collections.synchronizedList(new ArrayList<>());
+    private final List<Integer> mLookedUp = Collections.synchronizedList(new ArrayList<>());
+    private final Map<Integer, Integer> mStoredWidths = new ConcurrentHashMap<>();
     private final CountDownLatch mDelivery = new CountDownLatch(1);
     private Resources mResources;
     private FakeCompanion mCompanion;
-    private ExecutorService mWorkers;
+    private ScheduledExecutorService mWorkers;
+    private ExecutorService mDecoder;
 
     @Before
     public void setUp() throws IOException {
@@ -62,25 +78,43 @@ public class PageUpscalerTest {
         Settings.putBoolean(HomelabSettings.KEY_SR_ENABLED, true);
         Settings.putString(HomelabSettings.KEY_SR_URL, mCompanion.lanUrl());
         Settings.putString(HomelabSettings.KEY_PASSWORD, "pass-1234");
-        mWorkers = Executors.newSingleThreadExecutor();
+        mWorkers = Executors.newSingleThreadScheduledExecutor();
+        mDecoder = Executors.newSingleThreadExecutor();
     }
 
     @After
     public void tearDown() throws IOException {
         mWorkers.shutdownNow();
+        mDecoder.shutdownNow();
         mCompanion.close();
     }
 
     private PageUpscaler upscaler() {
-        return new PageUpscaler(this::record, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mWorkers,
-                LONG_SIDE);
+        return upscaler(0);
     }
 
-    private void record(int index, @NonNull Image image) {
-        mDelivered.add(index);
-        mImages.add(image);
-        mDelivery.countDown();
+    private PageUpscaler upscaler(long settleMs) {
+        return new PageUpscaler(mReader, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mWorkers,
+                mDecoder, LONG_SIDE, settleMs);
     }
+
+    private volatile Runnable mOnLookUp = () -> {};
+    private final PageUpscaler.Reader mReader = new PageUpscaler.Reader() {
+        @Override
+        public void show(int index, @NonNull Image image) {
+            mDelivered.add(index);
+            mImages.add(image);
+            mDelivery.countDown();
+        }
+
+        @Override
+        public Image decodeStored(int index) {
+            mLookedUp.add(index);
+            int width = mStoredWidths.getOrDefault(index, 0);
+            mOnLookUp.run();
+            return width == 0 ? null : page(width, 320);
+        }
+    };
 
     private Image page(int width, int height) {
         return Image.decode(new BitmapDrawable(mResources, Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)),
@@ -96,11 +130,31 @@ public class PageUpscalerTest {
     /** Waits until the jobs queued so far have run. */
     private void flush() throws Exception {
         mWorkers.submit(() -> {}).get(30, TimeUnit.SECONDS);
+        mDecoder.submit(() -> {}).get(30, TimeUnit.SECONDS);
+    }
+
+    /** What the reader does with a page it has just decoded; returns it for a later look from its cache. */
+    private ImageWrapper read(PageUpscaler upscaler, int index, Image image) {
+        ImageWrapper shown = new ImageWrapper(image);
+        mInView.add(shown);
+        upscaler.onPageDecoded(index, image);
+        upscaler.onPageShown(index, shown);
+        return shown;
+    }
+
+    /** Page {@code index} is on its way to a companion that does not answer yet. */
+    private PageUpscaler upscalerBusyWith(int index) throws Exception {
+        mCompanion.holdAnswer = true;
+        PageUpscaler upscaler = upscaler();
+        upscaler.onCurrentPage(index);
+        read(upscaler, index, page(50, 80));
+        assertTrue(mCompanion.requested.await(30, TimeUnit.SECONDS));
+        return upscaler;
     }
 
     @Test
     public void aSmallPageComesBackUpscaledForTheSameIndex() throws Exception {
-        upscaler().onPage(7, page(50, 80));
+        read(upscaler(), 7, page(50, 80));
 
         assertTrue(mDelivery.await(30, TimeUnit.SECONDS));
         assertEquals(Collections.singletonList(7), mDelivered);
@@ -114,7 +168,7 @@ public class PageUpscalerTest {
     public void nothingIsSentWhenSuperResolutionIsOff() throws Exception {
         Settings.putBoolean(HomelabSettings.KEY_SR_ENABLED, false);
 
-        upscaler().onPage(0, page(50, 80));
+        read(upscaler(), 0, page(50, 80));
         flush();
 
         assertEquals(0, mCompanion.requests.get());
@@ -123,7 +177,7 @@ public class PageUpscalerTest {
 
     @Test
     public void aPageAsLargeAsTheScreenIsNotSent() throws Exception {
-        upscaler().onPage(0, page(LONG_SIDE, 300));
+        read(upscaler(), 0, page(LONG_SIDE, 300));
         flush();
 
         assertEquals(0, mCompanion.requests.get());
@@ -134,7 +188,7 @@ public class PageUpscalerTest {
     public void aFixedTargetSendsEvenAPageAsLargeAsTheScreen() throws Exception {
         Settings.putString(HomelabSettings.KEY_SR_TARGET, ScaleTarget.X2.value);
 
-        upscaler().onPage(0, page(LONG_SIDE, 300));
+        read(upscaler(), 0, page(LONG_SIDE, 300));
 
         assertTrue(mDelivery.await(30, TimeUnit.SECONDS));
         assertEquals("/v1/upscale?scale=2", mCompanion.target);
@@ -142,15 +196,241 @@ public class PageUpscalerTest {
 
     @Test
     public void closingTheReaderCancelsThePageOnItsWay() throws Exception {
-        mCompanion.holdAnswer = true;
-        PageUpscaler upscaler = upscaler();
-        upscaler.onPage(3, page(50, 80));
-        assertTrue(mCompanion.requested.await(30, TimeUnit.SECONDS));
+        PageUpscaler upscaler = upscalerBusyWith(3);
 
         upscaler.stop();
         mCompanion.release.countDown();
         assertTrue(mWorkers.awaitTermination(30, TimeUnit.SECONDS));
 
         assertTrue(mDelivered.isEmpty());
+    }
+
+    @Test
+    public void aPageReadBeforeComesBackWithoutAskingAgain() throws Exception {
+        PageUpscaler upscaler = upscaler();
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        upscaler.onCurrentPage(9);
+        upscaler.onCurrentPage(0);
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        assertEquals(1, mCompanion.requests.get());
+        assertEquals(Arrays.asList(0, 0), mDelivered);
+        assertEquals(200, mImages.get(1).getWidth());
+    }
+
+    @Test
+    public void ourOwnCopyIsNotTakenForAPageToUpscale() throws Exception {
+        Settings.putString(HomelabSettings.KEY_SR_TARGET, ScaleTarget.X2.value);
+        PageUpscaler upscaler = upscaler();
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        upscaler.onPageShown(0, new ImageWrapper(mImages.get(0)));
+        flush();
+
+        assertEquals(1, mCompanion.requests.get());
+        assertEquals(Collections.singletonList(0), mDelivered);
+    }
+
+    @Test
+    public void thePageBeingReadGoesFirst() throws Exception {
+        PageUpscaler upscaler = upscalerBusyWith(4);
+        read(upscaler, 6, page(50, 80));
+        read(upscaler, 5, page(50, 80));
+
+        upscaler.onCurrentPage(5);
+        mCompanion.release.countDown();
+        flush();
+
+        assertEquals(Arrays.asList(4, 5, 6), mDelivered);
+    }
+
+    @Test
+    public void pagesLeftBehindAreNotSent() throws Exception {
+        PageUpscaler upscaler = upscalerBusyWith(0);
+        read(upscaler, 1, page(50, 80));
+
+        upscaler.onCurrentPage(12);
+        read(upscaler, 12, page(50, 80));
+        mCompanion.release.countDown();
+        flush();
+
+        assertEquals(2, mCompanion.requests.get());
+        assertEquals(Collections.singletonList(12), mDelivered);
+    }
+
+    @Test
+    public void aPageLeftBehindBeforeItWasSentIsSentWhenTheReaderReturns() throws Exception {
+        PageUpscaler upscaler = upscalerBusyWith(0);
+        ImageWrapper cached = read(upscaler, 1, page(50, 80));
+        upscaler.onCurrentPage(12);
+        mCompanion.release.countDown();
+        flush();
+
+        upscaler.onCurrentPage(1);
+        upscaler.onPageShown(1, cached);
+        flush();
+
+        assertEquals(Collections.singletonList(1), mDelivered);
+    }
+
+    /** The app's clock stands still until the test moves it; the workers run in real time. */
+    @Test
+    public void nothingIsSentUntilTheReaderStopsTurning() throws Exception {
+        PageUpscaler upscaler = upscaler(SETTLE_MS);
+        upscaler.onCurrentPage(0);
+        read(upscaler, 0, page(50, 80));
+        read(upscaler, 1, page(50, 80));
+        upscaler.onCurrentPage(1);
+
+        mWorkers.schedule(() -> {}, 2 * SETTLE_MS, TimeUnit.MILLISECONDS).get(30, TimeUnit.SECONDS);
+        assertEquals(0, mCompanion.requests.get());
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(SETTLE_MS));
+        assertTrue(mDelivery.await(30, TimeUnit.SECONDS));
+        assertEquals(Integer.valueOf(1), mDelivered.get(0));
+    }
+
+    private void store(int width, int... pages) {
+        for (int page : pages) {
+            mStoredWidths.put(page, width);
+        }
+    }
+
+    @Test
+    public void theNextPagesAreUpscaledBeforeTheReaderGetsThere() throws Exception {
+        store(50, 0, 1, 2, 3, 4);
+        PageUpscaler upscaler = upscaler();
+
+        upscaler.onCurrentPage(0);
+        flush();
+        assertEquals(4, mCompanion.requests.get());
+        assertTrue("shown before the reader asked", mDelivered.isEmpty());
+
+        read(upscaler, 3, page(50, 80));
+        flush();
+        assertEquals(4, mCompanion.requests.get());
+        assertEquals(Collections.singletonList(3), mDelivered);
+    }
+
+    @Test
+    public void aPageNotStoredYetIsTriedAgainAtTheNextTurn() throws Exception {
+        PageUpscaler upscaler = upscaler();
+        upscaler.onCurrentPage(0);
+        flush();
+        assertEquals(0, mCompanion.requests.get());
+
+        store(50, 2);
+        upscaler.onCurrentPage(1);
+        flush();
+
+        assertEquals(1, mCompanion.requests.get());
+    }
+
+    @Test
+    public void aPageShownWhileItIsLookedUpIsSent() throws Exception {
+        PageUpscaler upscaler = upscaler();
+        mOnLookUp = () -> {
+            if (mLookedUp.size() == 1) {
+                read(upscaler, 0, page(50, 80));
+            }
+        };
+
+        upscaler.onCurrentPage(0);
+        flush();
+
+        assertEquals(Collections.singletonList(0), mDelivered);
+    }
+
+    /** An interrupt inside a request to the share drops the app's connection (#216). */
+    @Test
+    public void closingTheReaderDoesNotInterruptALookUp() throws Exception {
+        CountDownLatch lookingUp = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        mOnLookUp = () -> {
+            lookingUp.countDown();
+            try {
+                closed.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+            }
+        };
+        PageUpscaler upscaler = upscaler();
+        upscaler.onCurrentPage(0);
+        assertTrue(lookingUp.await(30, TimeUnit.SECONDS));
+
+        upscaler.stop();
+        closed.countDown();
+
+        assertTrue(mWorkers.awaitTermination(30, TimeUnit.SECONDS));
+        assertFalse(interrupted.get());
+    }
+
+    @Test
+    public void aLargePageAheadIsLookedAtOnce() throws Exception {
+        store(LONG_SIDE, 2);
+        PageUpscaler upscaler = upscaler();
+
+        upscaler.onCurrentPage(0);
+        flush();
+        upscaler.onCurrentPage(1);
+        flush();
+
+        assertEquals(0, mCompanion.requests.get());
+        assertEquals(1, Collections.frequency(mLookedUp, 2));
+    }
+
+    @Test
+    public void aPageTheReaderCannotLookUpIsStillSentOnceShown() throws Exception {
+        PageUpscaler upscaler = upscaler(SETTLE_MS);
+        upscaler.onCurrentPage(0);
+        read(upscaler, 0, page(50, 80));
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(SETTLE_MS));
+
+        assertTrue(mDelivery.await(30, TimeUnit.SECONDS));
+        assertEquals(Collections.singletonList(0), mDelivered);
+    }
+
+    @Test
+    public void aRefreshedPageIsAskedForAgain() throws Exception {
+        PageUpscaler upscaler = upscaler();
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        upscaler.forget(0);
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        assertEquals(2, mCompanion.requests.get());
+    }
+
+    @Test
+    public void theAnswerForAPageRefreshedMeanwhileIsNotUsed() throws Exception {
+        PageUpscaler upscaler = upscalerBusyWith(0);
+
+        upscaler.forget(0);
+        mCompanion.release.countDown();
+        flush();
+        assertTrue(mDelivered.isEmpty());
+
+        read(upscaler, 0, page(50, 80));
+        flush();
+        assertEquals(2, mCompanion.requests.get());
+    }
+
+    @Test
+    public void theAnswersKeptStayWithinTheirLimit() {
+        UpscaledPages answers = new UpscaledPages(100);
+
+        answers.put(0, new byte[60]);
+        answers.put(1, new byte[60]);
+
+        assertNull(answers.get(0));
+        assertEquals(60, answers.size());
     }
 }

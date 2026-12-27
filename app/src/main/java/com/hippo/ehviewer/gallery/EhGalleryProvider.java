@@ -96,8 +96,16 @@ public class EhGalleryProvider extends GalleryProvider2 implements SpiderQueen.O
         }
     }
 
+    @Nullable
+    @Override
+    protected Image decodeStored(int index) {
+        SpiderQueen queen = mSpiderQueen;
+        return queen == null ? null : queen.decodeStored(index);
+    }
+
     @Override
     public void putStartPage(int page) {
+        super.putStartPage(page);
         if (mSpiderQueen != null) {
             mSpiderQueen.putStartPage(page);
         }
