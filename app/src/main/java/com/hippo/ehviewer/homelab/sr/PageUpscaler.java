@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -305,9 +306,13 @@ public final class PageUpscaler {
     }
 
     @NonNull
-    private static byte[] encodePng(@NonNull Bitmap page) throws IOException {
+    private static byte[] encodeLossless(@NonNull Bitmap page) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(page.getByteCount() / 4);
-        if (!page.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+        // Four times as fast as PNG at its lowest effort, and smaller.
+        boolean encoded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? page.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 0, out)
+                : page.compress(Bitmap.CompressFormat.PNG, 100, out);
+        if (!encoded) {
             throw new IOException("cannot encode the page");
         }
         return out.toByteArray();
@@ -344,9 +349,9 @@ public final class PageUpscaler {
                     return;
                 }
                 int scale = HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
-                byte[] png;
+                byte[] pixels;
                 try {
-                    png = encodePng(page);
+                    pixels = encodeLossless(page);
                 } finally {
                     page.recycle();
                 }
@@ -354,7 +359,7 @@ public final class PageUpscaler {
                     return;
                 }
                 byte[] answer = mClient.upscale(HomelabSettings.getSuperResolutionUrl(),
-                        HomelabSettings.getPassword(), png, scale);
+                        HomelabSettings.getPassword(), pixels, scale);
                 if (keep(this, answer)) {
                     deliver(this, decode(answer));
                 }
