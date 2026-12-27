@@ -20,18 +20,47 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import com.hippo.ehviewer.homelab.sr.PageUpscaler;
 import com.hippo.lib.glgallery.GalleryProvider;
+import com.hippo.lib.glview.image.ImageWrapper;
 import com.hippo.lib.image.Image;
 import com.hippo.unifile.UniFile;
 
 public abstract class GalleryProvider2 extends GalleryProvider {
 
     // Super-resolution while reading (#207): the sharper copy comes back through the base class.
-    private final PageUpscaler mUpscaler = new PageUpscaler(super::notifyPageSucceed);
+    private final PageUpscaler mUpscaler = new PageUpscaler(new PageUpscaler.Reader() {
+        @Override
+        public void show(int index, @NonNull Image image) {
+            GalleryProvider2.super.notifyPageSucceed(index, image);
+        }
+
+        @Override
+        public Image decodeStored(int index) {
+            return GalleryProvider2.this.decodeStored(index);
+        }
+    });
+
+    /** Decodes a page that needs no download, for work ahead of the reader (#221); null when there is none. */
+    @Nullable
+    protected Image decodeStored(int index) {
+        return null;
+    }
 
     @Override
     public void notifyPageSucceed(int index, Image image) {
-        mUpscaler.onPage(index, image);
+        mUpscaler.onPageDecoded(index, image);
         super.notifyPageSucceed(index, image);
+    }
+
+    @Override
+    public void notifyPageSucceed(int index, ImageWrapper image) {
+        mUpscaler.onPageShown(index, image);
+        super.notifyPageSucceed(index, image);
+    }
+
+    @Override
+    public void removeCache(int index) {
+        mUpscaler.forget(index);
+        super.removeCache(index);
     }
 
     @Override
@@ -53,7 +82,9 @@ public abstract class GalleryProvider2 extends GalleryProvider {
         return 0;
     }
 
-    public void putStartPage(int page) {}
+    public void putStartPage(int page) {
+        mUpscaler.onCurrentPage(page);
+    }
 
     /**
      * @return without extension

@@ -12,6 +12,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -19,88 +21,180 @@ import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.EhApplication;
 import com.hippo.ehviewer.homelab.HomelabSettings;
+import com.hippo.lib.glview.image.ImageWrapper;
 import com.hippo.lib.image.Image;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.RejectedExecutionHandler;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Super-resolution while reading (#207): a decoded page goes to the homelab at the scale its {@link ScaleTarget}
- * asks for, and the sharper copy comes back through {@link Delivery}. It lives only in memory: nothing is written
- * to disk.
+ * asks for, and the sharper copy comes back to the {@link Reader}. The page being read goes first, then the next
+ * ones, and what has been upscaled stays in memory for as long as the reader is open (#221). Nothing is written to
+ * disk.
  */
 public final class PageUpscaler {
 
     private static final String TAG = "PageUpscaler";
     private static final int WORKERS = 2;
-    /** Pages waiting for a worker; the oldest is dropped when more arrive, the reader has moved past it. */
-    private static final int MAX_WAITING = 2;
+    /** Pages flipped past must not keep the companion busy, so nothing is sent while the reader keeps turning. */
+    private static final long SETTLE_MS = 400;
+    /** The share of the heap the kept answers may take on a device with little memory. */
+    private static final int HEAP_FRACTION = 8;
 
-    /** Hands an upscaled page back to the reader. */
-    public interface Delivery {
-        void deliver(int index, @NonNull Image image);
+    /** The reader the pages come from and go back to. */
+    public interface Reader {
+        void show(int index, @NonNull Image image);
+
+        /** Decodes a page that is stored already; null when it is not, or out of range. Worker thread. */
+        @Nullable
+        Image decodeStored(int index);
     }
 
-    private final Delivery mDelivery;
+    private final Reader mReader;
+    private final WaitingPages<Job> mWaiting = new WaitingPages<>();
+    /** Pages on their way to the companion or being decoded. */
+    private final Map<Integer, Job> mRunning = new HashMap<>();
+    private final Map<Integer, WeakReference<Image>> mOriginals = new HashMap<>();
+    /** Pages looked at ahead of the reader that stay as they are: large enough, or animated. */
+    private final Set<Integer> mUnchanged = new HashSet<>();
+    private final UpscaledPages mAnswers;
     private Resources mResources;
     private CompanionClient mClient;
-    private ExecutorService mWorkers;
+    private ScheduledExecutorService mWorkers;
+    /** Apart from the workers: a kept answer must not wait for the companion. */
+    private ExecutorService mDecoder;
     private int mLongSide;
+    private final long mSettleMs;
+    private long mSettledAt;
     private boolean mStopped;
 
-    public PageUpscaler(@NonNull Delivery delivery) {
-        mDelivery = delivery;
+    public PageUpscaler(@NonNull Reader reader) {
+        this(reader, SETTLE_MS);
     }
 
-    PageUpscaler(@NonNull Delivery delivery, @NonNull Resources resources, @NonNull CompanionClient client,
-                 @NonNull ExecutorService workers, int longSide) {
-        mDelivery = delivery;
+    private PageUpscaler(@NonNull Reader reader, long settleMs) {
+        mReader = reader;
+        mSettleMs = settleMs;
+        mAnswers = new UpscaledPages(
+                (int) Math.min(UpscaledPages.MAX_BYTES, Runtime.getRuntime().maxMemory() / HEAP_FRACTION));
+    }
+
+    PageUpscaler(@NonNull Reader reader, @NonNull Resources resources, @NonNull CompanionClient client,
+                 @NonNull ScheduledExecutorService workers, @NonNull ExecutorService decoder, int longSide,
+                 long settleMs) {
+        this(reader, settleMs);
         mResources = resources;
         mClient = client;
         mWorkers = workers;
+        mDecoder = decoder;
         mLongSide = longSide;
     }
 
-    /** Called with every page the reader decodes, before it is shown. */
-    public void onPage(int index, @NonNull Image image) {
-        if (!HomelabSettings.sendsPagesToHomelab() || image.getAnimated()) {
+    /** Called with every page the reader decodes, before {@link #onPageShown}. */
+    public synchronized void onPageDecoded(int index, @NonNull Image image) {
+        mOriginals.put(index, new WeakReference<>(image));
+    }
+
+    /** Called with every page handed to the reader, also with one from its cache and one of ours. */
+    public synchronized void onPageShown(int index, @NonNull ImageWrapper shown) {
+        if (mStopped || !HomelabSettings.sendsPagesToHomelab() || shown.getAnimated()) {
             return;
         }
-        synchronized (this) {
-            if (mStopped) {
-                return;
+        Image original = originalOf(index, shown);
+        Job running = mRunning.get(index);
+        if (original == null || !mWaiting.isNear(index) || running != null && !running.mLookingUp) {
+            return;
+        }
+        startIfNeeded();
+        byte[] answer = mAnswers.get(index);
+        if (answer != null) {
+            Job job = new Job(index, null);
+            job.mLookingUp = false;
+            mRunning.put(index, job);
+            mDecoder.execute(() -> job.show(answer));
+            return;
+        }
+        Bitmap page = scaleOf(original) == ScaleRule.NONE ? null : copyOf(original);
+        if (page == null) {
+            return;
+        }
+        if (running != null) {
+            running.mPage = page;
+        } else {
+            enqueue(new Job(index, page));
+        }
+    }
+
+    /** The reader turned to this page: pages it has left behind are not sent any more. */
+    public synchronized void onCurrentPage(int index) {
+        mSettledAt = SystemClock.elapsedRealtime() + mSettleMs;
+        for (Job left : mWaiting.moveTo(index)) {
+            left.drop();
+        }
+        lookAhead(index);
+    }
+
+    private void lookAhead(int current) {
+        if (mStopped || !HomelabSettings.sendsPagesToHomelab()) {
+            return;
+        }
+        startIfNeeded();
+        for (int index = current; index <= current + WaitingPages.AHEAD; index++) {
+            if (mAnswers.get(index) == null && !mUnchanged.contains(index) && !mWaiting.contains(index)
+                    && !mRunning.containsKey(index)) {
+                enqueue(new Job(index, null));
             }
-            startIfNeeded();
-            int scale = HomelabSettings.getScaleTarget().scaleFor(mLongSide, image.getWidth(), image.getHeight());
-            if (scale == ScaleRule.NONE) {
-                return;
-            }
-            Bitmap page = copyOf(image);
-            if (page != null) {
-                mWorkers.execute(new Job(index, scale, page, HomelabSettings.getSuperResolutionUrl(),
-                        HomelabSettings.getPassword()));
-            }
+        }
+    }
+
+    /** Takes the place of a job already waiting for the same page. */
+    private void enqueue(@NonNull Job job) {
+        Job waiting = mWaiting.remove(job.mIndex);
+        if (waiting != null) {
+            waiting.drop();
+        }
+        mWaiting.add(job.mIndex, job);
+        sendOnceSettled();
+    }
+
+    private int scaleOf(@NonNull Image page) {
+        return HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
+    }
+
+    /** The user refreshes the page: what is known of the old one no longer counts. */
+    public synchronized void forget(int index) {
+        mAnswers.remove(index);
+        mOriginals.remove(index);
+        mUnchanged.remove(index);
+        mRunning.remove(index);
+        Job waiting = mWaiting.remove(index);
+        if (waiting != null) {
+            waiting.drop();
         }
     }
 
     /** The reader is closing: cancel the calls in flight and drop what waits. */
-    public void stop() {
-        ExecutorService workers;
-        synchronized (this) {
-            mStopped = true;
-            workers = mWorkers;
+    public synchronized void stop() {
+        mStopped = true;
+        for (Job waiting : mWaiting.clear()) {
+            waiting.drop();
         }
-        if (workers == null) {
-            return;
-        }
-        mClient.cancelAll();
-        for (Runnable waiting : workers.shutdownNow()) {
-            ((Job) waiting).drop();
+        mAnswers.evictAll();
+        if (mWorkers != null) {
+            // Not shutdownNow: an interrupt inside a request to the share drops the app's connection (#216).
+            mWorkers.shutdown();
+            mDecoder.shutdown();
+            mClient.cancelAll();
         }
     }
 
@@ -112,14 +206,86 @@ public final class PageUpscaler {
         mResources = app.getResources();
         mLongSide = DeviceScreen.longSide(app);
         mClient = new CompanionClient();
-        mWorkers = new ThreadPoolExecutor(WORKERS, WORKERS, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingDeque<>(MAX_WAITING), new DropOldest());
+        mWorkers = Executors.newScheduledThreadPool(WORKERS);
+        mDecoder = Executors.newSingleThreadExecutor();
     }
 
-    private void deliver(int index, @NonNull Image image) {
+    /** Null when the page shown is our upscaled copy: it differs from the original in size. */
+    @Nullable
+    private Image originalOf(int index, @NonNull ImageWrapper shown) {
+        WeakReference<Image> reference = mOriginals.get(index);
+        Image original = reference == null ? null : reference.get();
+        return original != null && original.getWidth() == shown.getWidth()
+                && original.getHeight() == shown.getHeight() ? original : null;
+    }
+
+    private void sendOnceSettled() {
+        long delay = Math.max(0, mSettledAt - SystemClock.elapsedRealtime());
+        mWorkers.schedule(this::upscaleNearest, delay, TimeUnit.MILLISECONDS);
+    }
+
+    private void upscaleNearest() {
+        Job job;
         synchronized (this) {
-            if (!mStopped) {
-                mDelivery.deliver(index, image);
+            if (!mStopped && SystemClock.elapsedRealtime() < mSettledAt) {
+                sendOnceSettled();
+                return;
+            }
+            job = mWaiting.takeNearest();
+            if (job == null) {
+                return;
+            }
+            mRunning.put(job.mIndex, job);
+        }
+        job.upscale();
+    }
+
+    /** Whether the reader still wants this page; it does not after a refresh or once it is closing. */
+    private synchronized boolean isWanted(@NonNull Job job) {
+        return !mStopped && mRunning.get(job.mIndex) == job;
+    }
+
+    private synchronized void finish(@NonNull Job job) {
+        if (mRunning.get(job.mIndex) == job) {
+            mRunning.remove(job.mIndex);
+        }
+    }
+
+    /** The page found ahead of the reader, else the one the reader has shown while we looked. */
+    @Nullable
+    private synchronized Bitmap settlePage(@NonNull Job job, @Nullable Bitmap found) {
+        job.mLookingUp = false;
+        if (found != null) {
+            job.drop();
+            return found;
+        }
+        if (job.mPage == null) {
+            // In the same step: a page shown from now on needs a job of its own.
+            finish(job);
+        }
+        return job.mPage;
+    }
+
+    private synchronized void leaveUnchanged(@NonNull Job job) {
+        if (isWanted(job)) {
+            mUnchanged.add(job.mIndex);
+        }
+    }
+
+    /** Keeps the answer; false when the reader does not have the page in view, so it need not see it now. */
+    private synchronized boolean keep(@NonNull Job job, @NonNull byte[] answer) {
+        if (!isWanted(job)) {
+            return false;
+        }
+        mAnswers.put(job.mIndex, answer);
+        WeakReference<Image> original = mOriginals.get(job.mIndex);
+        return mWaiting.isNear(job.mIndex) && original != null && original.get() != null;
+    }
+
+    private void deliver(@NonNull Job job, @NonNull Image image) {
+        synchronized (this) {
+            if (isWanted(job)) {
+                mReader.show(job.mIndex, image);
                 return;
             }
         }
@@ -129,24 +295,24 @@ public final class PageUpscaler {
     /** A copy of the page's pixels: the reader may recycle its own bitmap while the page is on its way. */
     @Nullable
     private static Bitmap copyOf(@NonNull Image image) {
-        Drawable drawable;
         try {
-            drawable = image.getDrawable();
-        } catch (IllegalStateException recycled) {
-            return null;
-        }
-        try {
+            Drawable drawable = image.getDrawable();
             return drawable instanceof BitmapDrawable
                     ? ((BitmapDrawable) drawable).getBitmap().copy(Bitmap.Config.ARGB_8888, false) : null;
-        } finally {
-            image.release();
+        } catch (IllegalStateException | NullPointerException recycled) {
+            // The reader's cache may drop the page at any moment, and Image does not say so (U23).
+            return null;
         }
     }
 
     @NonNull
-    private static byte[] encodePng(@NonNull Bitmap page) throws IOException {
+    private static byte[] encodeLossless(@NonNull Bitmap page) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(page.getByteCount() / 4);
-        if (!page.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+        // Four times as fast as PNG at its lowest effort, and smaller.
+        boolean encoded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? page.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 0, out)
+                : page.compress(Bitmap.CompressFormat.PNG, 100, out);
+        if (!encoded) {
             throw new IOException("cannot encode the page");
         }
         return out.toByteArray();
@@ -162,55 +328,80 @@ public final class PageUpscaler {
         return image;
     }
 
-    private final class Job implements Runnable {
+    private final class Job {
 
         private final int mIndex;
-        private final int mScale;
-        private final Bitmap mPage;
-        private final String mUrl;
-        private final String mPassword;
+        /** Null for a page the reader has not decoded yet. */
+        @Nullable
+        private Bitmap mPage;
+        private boolean mLookingUp;
 
-        Job(int index, int scale, @NonNull Bitmap page, @NonNull String url, @NonNull String password) {
+        Job(int index, @Nullable Bitmap page) {
             mIndex = index;
-            mScale = scale;
             mPage = page;
-            mUrl = url;
-            mPassword = password;
+            mLookingUp = page == null;
         }
 
-        @Override
-        public void run() {
+        void upscale() {
             try {
-                byte[] png;
-                try {
-                    png = encodePng(mPage);
-                } finally {
-                    mPage.recycle();
+                Bitmap page = mLookingUp ? settlePage(this, decodeAhead()) : mPage;
+                if (page == null) {
+                    return;
                 }
-                deliver(mIndex, decode(mClient.upscale(mUrl, mPassword, png, mScale)));
+                int scale = HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
+                byte[] pixels;
+                try {
+                    pixels = encodeLossless(page);
+                } finally {
+                    page.recycle();
+                }
+                if (!isWanted(this)) {
+                    return;
+                }
+                byte[] answer = mClient.upscale(HomelabSettings.getSuperResolutionUrl(),
+                        HomelabSettings.getPassword(), pixels, scale);
+                if (keep(this, answer)) {
+                    deliver(this, decode(answer));
+                }
             } catch (IOException e) {
                 Log.w(TAG, "Page " + (mIndex + 1) + " stays as it is: " + e.getMessage());
+            } finally {
+                finish(this);
+            }
+        }
+
+        @Nullable
+        private Bitmap decodeAhead() {
+            Image image = mReader.decodeStored(mIndex);
+            if (image == null) {
+                return null;
+            }
+            try {
+                if (image.getAnimated() || scaleOf(image) == ScaleRule.NONE) {
+                    leaveUnchanged(this);
+                    return null;
+                }
+                return copyOf(image);
+            } finally {
+                image.recycle();
+            }
+        }
+
+        /** An answer kept from before. */
+        void show(@NonNull byte[] answer) {
+            try {
+                deliver(this, decode(answer));
+            } catch (IOException e) {
+                Log.w(TAG, "Page " + (mIndex + 1) + " stays as it is: " + e.getMessage());
+            } finally {
+                finish(this);
             }
         }
 
         void drop() {
-            mPage.recycle();
-        }
-    }
-
-    /** Drops the page that waited longest, freeing its pixels, to make room for the newest one. */
-    private static final class DropOldest implements RejectedExecutionHandler {
-        @Override
-        public void rejectedExecution(Runnable job, ThreadPoolExecutor workers) {
-            if (workers.isShutdown()) {
-                ((Job) job).drop();
-                return;
+            if (mPage != null) {
+                mPage.recycle();
             }
-            Runnable oldest = workers.getQueue().poll();
-            if (oldest != null) {
-                ((Job) oldest).drop();
-            }
-            workers.execute(job);
         }
     }
 }

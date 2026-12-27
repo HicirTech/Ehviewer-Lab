@@ -23,7 +23,8 @@ import okhttp3.ResponseBody;
 /** The super-resolution API of the homelab companion (#206). A client of its own: no E-Hentai cookies or proxy. */
 final class CompanionClient {
 
-    private static final MediaType PNG = MediaType.parse("image/png");
+    /** PNG or WebP: the companion looks at the bytes. */
+    private static final MediaType PAGE = MediaType.parse("application/octet-stream");
     private static final int CONNECT_TIMEOUT_SECONDS = 3;
     private static final int TRANSFER_TIMEOUT_SECONDS = 30;
 
@@ -54,7 +55,7 @@ final class CompanionClient {
         Request request = new Request.Builder()
                 .url(url.newBuilder().addQueryParameter("scale", Integer.toString(scale)).build())
                 .header("Authorization", "Bearer " + password)
-                .post(RequestBody.create(PNG, page))
+                .post(RequestBody.create(PAGE, page))
                 .build();
         try (Response response = mClient.newCall(request).execute()) {
             ResponseBody body = response.body();
