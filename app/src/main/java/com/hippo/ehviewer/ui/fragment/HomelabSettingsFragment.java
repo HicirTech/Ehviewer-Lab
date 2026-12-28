@@ -11,13 +11,18 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.StringRes;
 import androidx.preference.Preference;
 
 import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.homelab.HomelabSettings;
+import com.hippo.ehviewer.homelab.sr.DeviceUpscaler;
 import com.hippo.ehviewer.homelab.sr.ScaleTarget;
+import com.hippo.lib.yorozuya.SimpleHandler;
 import com.hippo.preference.ListPreference;
+import com.hippo.preference.SwitchPreference;
+import com.hippo.util.IoThreadPoolExecutor;
 
 /** The homelab page (#207): one password for every homelab service, and super-resolution while reading. */
 public class HomelabSettingsFragment extends BasePreferenceFragmentCompat
@@ -39,6 +44,36 @@ public class HomelabSettingsFragment extends BasePreferenceFragmentCompat
         }
         if (target != null) {
             bindTargets(target);
+        }
+        SwitchPreference local = findPreference(HomelabSettings.KEY_SR_LOCAL);
+        if (local != null) {
+            checkDevice(local);
+        }
+    }
+
+    /** The first check takes about a second; a switch that is on can still be turned off. */
+    private void checkDevice(@NonNull SwitchPreference local) {
+        DeviceUpscaler device = DeviceUpscaler.get(requireContext());
+        IoThreadPoolExecutor.Companion.getInstance().execute(() -> {
+            DeviceUpscaler.Status status = device.status();
+            SimpleHandler.getInstance().post(() -> {
+                if (status != DeviceUpscaler.Status.READY) {
+                    local.setSummary(reasonOf(status));
+                    local.setEnabled(local.isChecked());
+                }
+            });
+        });
+    }
+
+    @StringRes
+    private static int reasonOf(@NonNull DeviceUpscaler.Status status) {
+        switch (status) {
+            case WRONG_PICTURE:
+                return R.string.settings_homelab_sr_device_wrong_picture;
+            case TOO_SLOW:
+                return R.string.settings_homelab_sr_device_too_slow;
+            default:
+                return R.string.settings_homelab_sr_device_unsupported;
         }
     }
 

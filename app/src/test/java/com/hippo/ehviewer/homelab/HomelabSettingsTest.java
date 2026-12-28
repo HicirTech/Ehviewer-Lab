@@ -31,21 +31,22 @@ public class HomelabSettingsTest {
     }
 
     @Test
-    public void pagesGoToTheHomelabOnlyWhenOnRemoteAndWithAUrl() {
-        assertFalse("off by default", HomelabSettings.sendsPagesToHomelab());
+    public void pagesAreUpscaledOnlyWhenOnAndWithSomethingToDoIt() {
+        assertFalse("off by default", HomelabSettings.upscalesPages());
 
         Settings.putBoolean(HomelabSettings.KEY_SR_ENABLED, true);
-        assertFalse("no URL", HomelabSettings.sendsPagesToHomelab());
+        assertFalse("no URL", HomelabSettings.upscalesPages());
 
         Settings.putString(HomelabSettings.KEY_SR_URL, "http://10.0.0.5:8790");
-        assertTrue(HomelabSettings.sendsPagesToHomelab());
+        assertTrue(HomelabSettings.upscalesPages());
+        assertFalse(HomelabSettings.upscalesOnDevice());
+
+        Settings.putString(HomelabSettings.KEY_SR_URL, "   ");
+        assertFalse("blank URL", HomelabSettings.upscalesPages());
 
         Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
-        assertFalse("local", HomelabSettings.sendsPagesToHomelab());
-
-        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, false);
-        Settings.putString(HomelabSettings.KEY_SR_URL, "   ");
-        assertFalse("blank URL", HomelabSettings.sendsPagesToHomelab());
+        assertTrue("this device needs no URL", HomelabSettings.upscalesPages());
+        assertTrue(HomelabSettings.upscalesOnDevice());
     }
 
     @Test
@@ -90,7 +91,7 @@ public class HomelabSettingsTest {
         Settings.putString(HomelabSettings.KEY_SR_URL, "http://sr.example.com:8790");
 
         assertEquals("", HomelabSettings.getSuperResolutionUrl());
-        assertFalse(HomelabSettings.sendsPagesToHomelab());
+        assertFalse(HomelabSettings.upscalesPages());
     }
 
     @Test

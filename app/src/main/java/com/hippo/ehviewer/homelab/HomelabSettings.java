@@ -23,7 +23,7 @@ public final class HomelabSettings {
     /** HOMELAB_PASS of the companion's docker compose. */
     public static final String KEY_PASSWORD = "homelab_password";
     public static final String KEY_SR_ENABLED = "homelab_sr_enabled";
-    /** Upscale on this device instead of the homelab; the device side comes with #208. */
+    /** Upscale on this device instead of the homelab (#208). */
     public static final String KEY_SR_LOCAL = "homelab_sr_local";
     public static final String KEY_SR_URL = "homelab_sr_url";
     public static final String KEY_SR_TARGET = "homelab_sr_target";
@@ -60,11 +60,14 @@ public final class HomelabSettings {
         return address instanceof Inet4Address && address.isSiteLocalAddress();
     }
 
-    /** Pages go to the homelab only when super-resolution is on, not local, and has a URL. */
-    public static boolean sendsPagesToHomelab() {
+    /** Whether pages are upscaled while reading: it is switched on, and there is something to do it. */
+    public static boolean upscalesPages() {
         return Settings.getBoolean(KEY_SR_ENABLED, false)
-                && !Settings.getBoolean(KEY_SR_LOCAL, false)
-                && !getSuperResolutionUrl().isEmpty();
+                && (upscalesOnDevice() || !getSuperResolutionUrl().isEmpty());
+    }
+
+    public static boolean upscalesOnDevice() {
+        return Settings.getBoolean(KEY_SR_LOCAL, false);
     }
 
     @NonNull

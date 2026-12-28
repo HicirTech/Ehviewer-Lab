@@ -47,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Pages go to the homelab and the sharper copies come back to the reader, in memory only (#207). */
 @RunWith(RobolectricTestRunner.class)
@@ -94,10 +95,29 @@ public class PageUpscalerTest {
     }
 
     private PageUpscaler upscaler(long settleMs) {
-        return new PageUpscaler(mReader, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mWorkers,
+        return new PageUpscaler(mReader, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mDevice, mWorkers,
                 mDecoder, LONG_SIDE, settleMs);
     }
 
+    private final AtomicInteger mDeviceRuns = new AtomicInteger();
+    private volatile boolean mDeviceFails;
+    private final AtomicInteger mTrims = new AtomicInteger();
+    private final PageUpscaler.Device mDevice = new PageUpscaler.Device() {
+        @NonNull
+        @Override
+        public Bitmap upscale(@NonNull Bitmap page) throws IOException {
+            mDeviceRuns.incrementAndGet();
+            if (mDeviceFails) {
+                throw new IOException("not on this device");
+            }
+            return Bitmap.createScaledBitmap(page, page.getWidth() * 2, page.getHeight() * 2, false);
+        }
+
+        @Override
+        public void trim() {
+            mTrims.incrementAndGet();
+        }
+    };
     private volatile Runnable mOnLookUp = () -> {};
     private final PageUpscaler.Reader mReader = new PageUpscaler.Reader() {
         @Override
@@ -421,6 +441,44 @@ public class PageUpscalerTest {
         read(upscaler, 0, page(50, 80));
         flush();
         assertEquals(2, mCompanion.requests.get());
+    }
+
+    @Test
+    public void onTheDeviceAPageComesBackDoubledWithoutTheHomelab() throws Exception {
+        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
+        Settings.putString(HomelabSettings.KEY_SR_URL, "");
+        store(50, 1, 2, 3);
+        // The clock stands still: the device does not wait for the reader to stop turning.
+        PageUpscaler upscaler = upscaler(SETTLE_MS);
+        upscaler.onCurrentPage(0);
+
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        assertEquals(Collections.singletonList(0), mDelivered);
+        assertEquals(100, mImages.get(0).getWidth());
+        assertEquals(0, mCompanion.requests.get());
+        assertEquals("nothing is done ahead", 1, mDeviceRuns.get());
+    }
+
+    @Test
+    public void aPageTheDeviceCannotDoStaysAsItIs() throws Exception {
+        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
+        mDeviceFails = true;
+
+        read(upscaler(), 0, page(50, 80));
+        flush();
+
+        assertEquals(1, mDeviceRuns.get());
+        assertTrue(mDelivered.isEmpty());
+        assertEquals(0, mCompanion.requests.get());
+    }
+
+    @Test
+    public void closingTheReaderFreesTheMemoryOfTheDevice() {
+        upscaler().stop();
+
+        assertEquals(1, mTrims.get());
     }
 
     @Test

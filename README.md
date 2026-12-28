@@ -23,6 +23,7 @@ EhViewer@Lab在原版EhViewer的基础上，为 HomeLab/自托管环境持续提
 - [x] 自动适配/检测最优网络线程数
 - [x] 多设备共享同一网络储存,并共享阅读进度
 - [x] 基于HomeLab环境算力的图片超分,阅读时自动处理([部署说明](companion/README.md))
+- [x] 不需要HomeLab也能超分: 用设备自己的显卡跑小模型, 断网也能用(需要OpenGL ES 3.1)
 
 #### 未来会实现
 这些也就是我想要些什么罢了, 如果你有更加好的Idea, 请务必在issue里提出, 任何idea都欢迎
@@ -76,6 +77,7 @@ build.gradle 版本一致、tag 未存在——全部通过才推 tag，由 CI �
 
 - 上游：[xiaojieonly/Ehviewer_CN_SXJ](https://github.com/xiaojieonly/Ehviewer_CN_SXJ)（作者 SXJ_LonelyDog，"用爱发电，快乐前行"）
 - 原始项目：seven332/EhViewer
+- 设备端超分模型：[Artoriuz/ArtCNN](https://github.com/Artoriuz/ArtCNN)（MIT）
 - 许可证：Apache-2.0（见 [LICENSE](LICENSE)，第三方声明见 NOTICE）
 
 问题反馈：[Issues](https://github.com/HicirTech/Ehviewer-Lab/issues)

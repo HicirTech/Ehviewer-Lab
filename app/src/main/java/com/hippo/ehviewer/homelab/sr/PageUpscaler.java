@@ -38,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Super-resolution while reading (#207): a decoded page goes to the homelab at the scale its {@link ScaleTarget}
- * asks for, and the sharper copy comes back to the {@link Reader}. The page being read goes first, then the next
+ * asks for, or through the small model on this device (#208), and the sharper copy comes back to the {@link Reader}. The page being read goes first, then the next
  * ones, and what has been upscaled stays in memory for as long as the reader is open (#221). Nothing is written to
  * disk.
  */
@@ -60,6 +60,16 @@ public final class PageUpscaler {
         Image decodeStored(int index);
     }
 
+    /** Upscales on this device: fast enough to do a page again rather than keep it, or to work ahead. */
+    interface Device {
+        /** The page at twice its size; throws when this device cannot do it. Worker thread. */
+        @NonNull
+        Bitmap upscale(@NonNull Bitmap page) throws IOException;
+
+        /** The reader has closed: frees the memory that only its pages needed. */
+        void trim();
+    }
+
     private final Reader mReader;
     private final WaitingPages<Job> mWaiting = new WaitingPages<>();
     /** Pages on their way to the companion or being decoded. */
@@ -70,6 +80,7 @@ public final class PageUpscaler {
     private final UpscaledPages mAnswers;
     private Resources mResources;
     private CompanionClient mClient;
+    private Device mDevice;
     private ScheduledExecutorService mWorkers;
     /** Apart from the workers: a kept answer must not wait for the companion. */
     private ExecutorService mDecoder;
@@ -90,11 +101,13 @@ public final class PageUpscaler {
     }
 
     PageUpscaler(@NonNull Reader reader, @NonNull Resources resources, @NonNull CompanionClient client,
+                 @NonNull Device device,
                  @NonNull ScheduledExecutorService workers, @NonNull ExecutorService decoder, int longSide,
                  long settleMs) {
         this(reader, settleMs);
         mResources = resources;
         mClient = client;
+        mDevice = device;
         mWorkers = workers;
         mDecoder = decoder;
         mLongSide = longSide;
@@ -107,7 +120,7 @@ public final class PageUpscaler {
 
     /** Called with every page handed to the reader, also with one from its cache and one of ours. */
     public synchronized void onPageShown(int index, @NonNull ImageWrapper shown) {
-        if (mStopped || !HomelabSettings.sendsPagesToHomelab() || shown.getAnimated()) {
+        if (mStopped || !HomelabSettings.upscalesPages() || shown.getAnimated()) {
             return;
         }
         Image original = originalOf(index, shown);
@@ -145,7 +158,7 @@ public final class PageUpscaler {
     }
 
     private void lookAhead(int current) {
-        if (mStopped || !HomelabSettings.sendsPagesToHomelab()) {
+        if (mStopped || !HomelabSettings.upscalesPages() || HomelabSettings.upscalesOnDevice()) {
             return;
         }
         startIfNeeded();
@@ -195,6 +208,7 @@ public final class PageUpscaler {
             mWorkers.shutdown();
             mDecoder.shutdown();
             mClient.cancelAll();
+            mDevice.trim();
         }
     }
 
@@ -206,6 +220,7 @@ public final class PageUpscaler {
         mResources = app.getResources();
         mLongSide = DeviceScreen.longSide(app);
         mClient = new CompanionClient();
+        mDevice = DeviceUpscaler.get(app);
         mWorkers = Executors.newScheduledThreadPool(WORKERS);
         mDecoder = Executors.newSingleThreadExecutor();
     }
@@ -220,14 +235,18 @@ public final class PageUpscaler {
     }
 
     private void sendOnceSettled() {
-        long delay = Math.max(0, mSettledAt - SystemClock.elapsedRealtime());
-        mWorkers.schedule(this::upscaleNearest, delay, TimeUnit.MILLISECONDS);
+        mWorkers.schedule(this::upscaleNearest, millisUntilSettled(), TimeUnit.MILLISECONDS);
+    }
+
+    /** Only the homelab is worth waiting for: the device is done with a page before the reader has turned the next. */
+    private long millisUntilSettled() {
+        return HomelabSettings.upscalesOnDevice() ? 0 : Math.max(0, mSettledAt - SystemClock.elapsedRealtime());
     }
 
     private void upscaleNearest() {
         Job job;
         synchronized (this) {
-            if (!mStopped && SystemClock.elapsedRealtime() < mSettledAt) {
+            if (!mStopped && millisUntilSettled() > 0) {
                 sendOnceSettled();
                 return;
             }
@@ -278,6 +297,10 @@ public final class PageUpscaler {
             return false;
         }
         mAnswers.put(job.mIndex, answer);
+        return isInView(job);
+    }
+
+    private synchronized boolean isInView(@NonNull Job job) {
         WeakReference<Image> original = mOriginals.get(job.mIndex);
         return mWaiting.isNear(job.mIndex) && original != null && original.get() != null;
     }
@@ -321,9 +344,17 @@ public final class PageUpscaler {
     @NonNull
     private Image decode(@NonNull byte[] bytes) throws IOException {
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-        Image image = bitmap == null ? null : Image.decode(new BitmapDrawable(mResources, bitmap), false);
-        if (image == null) {
+        if (bitmap == null) {
             throw new IOException("the companion did not answer with an image");
+        }
+        return imageOf(bitmap);
+    }
+
+    @NonNull
+    private Image imageOf(@NonNull Bitmap bitmap) throws IOException {
+        Image image = Image.decode(new BitmapDrawable(mResources, bitmap), false);
+        if (image == null) {
+            throw new IOException("the reader does not take the upscaled page");
         }
         return image;
     }
@@ -348,6 +379,10 @@ public final class PageUpscaler {
                 if (page == null) {
                     return;
                 }
+                if (HomelabSettings.upscalesOnDevice()) {
+                    upscaleOnDevice(page);
+                    return;
+                }
                 int scale = HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
                 byte[] pixels;
                 try {
@@ -367,6 +402,20 @@ public final class PageUpscaler {
                 Log.w(TAG, "Page " + (mIndex + 1) + " stays as it is: " + e.getMessage());
             } finally {
                 finish(this);
+            }
+        }
+
+        private void upscaleOnDevice(@NonNull Bitmap page) throws IOException {
+            Bitmap doubled;
+            try {
+                doubled = mDevice.upscale(page);
+            } finally {
+                page.recycle();
+            }
+            if (isInView(this)) {
+                deliver(this, imageOf(doubled));
+            } else {
+                doubled.recycle();
             }
         }
 
