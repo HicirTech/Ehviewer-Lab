@@ -1,0 +1,16 @@
+#version 310 es
+precision mediump float;
+precision highp int;
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform mediump sampler2D page;
+layout(binding = 1) uniform mediump sampler2D doubled;
+layout(rgba8, binding = 0) writeonly uniform highp image2D result;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(page, 0) * 2;
+    if (p.x >= size.x || p.y >= size.y) return;
+    float y = clamp(texelFetch(doubled, p / 2, 0)[(p.y & 1) * 2 + (p.x & 1)], 0.0, 1.0);
+    highp vec2 at = (vec2(p) + 0.5) / vec2(size);
+    vec4 plain = textureLod(page, at, 0.0);
+    imageStore(result, p, vec4(plain.rgb + (y - dot(plain.rgb, vec3(0.299, 0.587, 0.114))), plain.a));
+}
