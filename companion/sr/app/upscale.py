@@ -25,6 +25,8 @@ def pick_gpu():
 class Upscaler:
     """Owns the loaded nets; call upscale() from one thread only."""
 
+    model, scales = MODEL, SCALES
+
     def __init__(self, models_dir: Path, gpu_index):
         self.device = "cpu" if gpu_index is None else ncnn.get_gpu_info(gpu_index).device_name()
         self._nets = {scale: _load(models_dir, scale, gpu_index) for scale in SCALES}
