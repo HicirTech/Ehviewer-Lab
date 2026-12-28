@@ -11,6 +11,8 @@ import androidx.annotation.NonNull;
 import com.hippo.ehviewer.Hosts;
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.homelab.sr.ScaleTarget;
+import com.hippo.ehviewer.homelab.sr.SrModel;
+import com.hippo.ehviewer.homelab.sr.SrPlace;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -23,8 +25,8 @@ public final class HomelabSettings {
     /** HOMELAB_PASS of the companion's docker compose. */
     public static final String KEY_PASSWORD = "homelab_password";
     public static final String KEY_SR_ENABLED = "homelab_sr_enabled";
-    /** Upscale on this device instead of the homelab (#208). */
-    public static final String KEY_SR_LOCAL = "homelab_sr_local";
+    public static final String KEY_SR_PLACE = "homelab_sr_place";
+    public static final String KEY_SR_MODEL = "homelab_sr_model";
     public static final String KEY_SR_URL = "homelab_sr_url";
     public static final String KEY_SR_TARGET = "homelab_sr_target";
 
@@ -63,11 +65,18 @@ public final class HomelabSettings {
     /** Whether pages are upscaled while reading: it is switched on, and there is something to do it. */
     public static boolean upscalesPages() {
         return Settings.getBoolean(KEY_SR_ENABLED, false)
-                && (upscalesOnDevice() || !getSuperResolutionUrl().isEmpty());
+                && (getPlace() != SrPlace.HOMELAB || !getSuperResolutionUrl().isEmpty());
     }
 
-    public static boolean upscalesOnDevice() {
-        return Settings.getBoolean(KEY_SR_LOCAL, false);
+    @NonNull
+    public static SrPlace getPlace() {
+        return SrPlace.fromValue(Settings.getString(KEY_SR_PLACE, SrPlace.AUTO.value));
+    }
+
+    /** The model for the homelab. */
+    @NonNull
+    public static SrModel getModel() {
+        return SrModel.fromValue(Settings.getString(KEY_SR_MODEL, SrModel.SMALL.value));
     }
 
     @NonNull

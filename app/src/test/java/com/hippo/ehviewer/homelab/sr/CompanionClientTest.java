@@ -8,7 +8,9 @@ package com.hippo.ehviewer.homelab.sr;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.After;
 import org.junit.Before;
@@ -37,26 +39,53 @@ public class CompanionClientTest {
     public void sendsThePageWithScaleAndPasswordAndReturnsTheAnswer() throws IOException {
         byte[] page = {1, 2, 3, 4};
 
-        byte[] answer = new CompanionClient().upscale(mCompanion.baseUrl(), "pass-1234", page, 3);
+        byte[] answer = new CompanionClient().upscale(mCompanion.baseUrl(), "pass-1234", page, 3, SrModel.LARGE);
 
         assertEquals("upscaled", new String(answer, StandardCharsets.UTF_8));
         assertEquals("POST", mCompanion.method);
-        assertEquals("/v1/upscale?scale=3", mCompanion.target);
+        assertEquals("/v1/upscale?scale=3&model=large", mCompanion.target);
         assertEquals("Bearer pass-1234", mCompanion.authorization);
         assertArrayEquals(page, mCompanion.body);
     }
 
     @Test
-    public void aRefusalIsAnError() {
-        mCompanion.status = 401;
+    public void aRefusalSaysWhetherItIsAboutThePassword() {
+        for (int status : new int[]{401, 503}) {
+            mCompanion.status = status;
 
-        assertThrows(IOException.class,
-                () -> new CompanionClient().upscale(mCompanion.baseUrl(), "wrong-pass", new byte[]{1}, 2));
+            CompanionRefusal refusal = assertThrows(CompanionRefusal.class, () -> new CompanionClient()
+                    .upscale(mCompanion.baseUrl(), "wrong-pass", new byte[]{1}, 2, SrModel.SMALL));
+
+            assertEquals(status == 401, refusal.isAboutThePassword());
+        }
+    }
+
+    @Test
+    public void theInfoSaysWhetherThereIsASmallModel() throws IOException {
+        mCompanion.answer = "{\"model\": \"a\", \"models\": {\"large\": {}, \"small\": {}}}".getBytes(StandardCharsets.UTF_8);
+        assertTrue(new CompanionClient().offersSmallModel(mCompanion.baseUrl(), "pass-1234"));
+        assertEquals("/v1/info", mCompanion.target);
+        assertEquals("Bearer pass-1234", mCompanion.authorization);
+
+        mCompanion.answer = "{\"model\": \"a\", \"scales\": [2]}".getBytes(StandardCharsets.UTF_8);
+        assertFalse("before #223", new CompanionClient().offersSmallModel(mCompanion.baseUrl(), "pass-1234"));
+    }
+
+    @Test
+    public void somethingElseAtTheAddressIsNoCompanion() {
+        for (String answer : new String[]{"<html>Welcome to our Wi-Fi</html>", "{}", ""}) {
+            mCompanion.answer = answer.getBytes(StandardCharsets.UTF_8);
+
+            IOException e = assertThrows(IOException.class,
+                    () -> new CompanionClient().offersSmallModel(mCompanion.baseUrl(), "pass-1234"));
+            assertFalse(answer, e instanceof CompanionRefusal);
+        }
     }
 
     @Test
     public void anAddressThatIsNotHttpIsAnError() {
         assertThrows(IOException.class,
-                () -> new CompanionClient().upscale("ftp://127.0.0.1", "pass-1234", new byte[]{1}, 2));
+                () -> new CompanionClient().upscale("ftp://127.0.0.1", "pass-1234", new byte[]{1}, 2,
+                        SrModel.SMALL));
     }
 }

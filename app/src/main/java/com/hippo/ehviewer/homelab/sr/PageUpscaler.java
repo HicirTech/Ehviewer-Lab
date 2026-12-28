@@ -12,17 +12,21 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.EhApplication;
+import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.homelab.HomelabSettings;
 import com.hippo.lib.glview.image.ImageWrapper;
 import com.hippo.lib.image.Image;
+import com.hippo.lib.yorozuya.SimpleHandler;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,7 +42,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Super-resolution while reading (#207): a decoded page goes to the homelab at the scale its {@link ScaleTarget}
- * asks for, or through the small model on this device (#208), and the sharper copy comes back to the {@link Reader}. The page being read goes first, then the next
+ * asks for, or through the small model on this device (#208), as {@link SrPlace} says, and the sharper copy comes back to
+ * the {@link Reader}. The page being read goes first, then the next
  * ones, and what has been upscaled stays in memory for as long as the reader is open (#221). Nothing is written to
  * disk.
  */
@@ -81,6 +86,7 @@ public final class PageUpscaler {
     private Resources mResources;
     private CompanionClient mClient;
     private Device mDevice;
+    private HomelabPresence mPresence;
     private ScheduledExecutorService mWorkers;
     /** Apart from the workers: a kept answer must not wait for the companion. */
     private ExecutorService mDecoder;
@@ -101,13 +107,14 @@ public final class PageUpscaler {
     }
 
     PageUpscaler(@NonNull Reader reader, @NonNull Resources resources, @NonNull CompanionClient client,
-                 @NonNull Device device,
+                 @NonNull Device device, @NonNull HomelabPresence presence,
                  @NonNull ScheduledExecutorService workers, @NonNull ExecutorService decoder, int longSide,
                  long settleMs) {
         this(reader, settleMs);
         mResources = resources;
         mClient = client;
         mDevice = device;
+        mPresence = presence;
         mWorkers = workers;
         mDecoder = decoder;
         mLongSide = longSide;
@@ -142,6 +149,7 @@ public final class PageUpscaler {
             return;
         }
         if (running != null) {
+            running.drop();
             running.mPage = page;
         } else {
             enqueue(new Job(index, page));
@@ -158,10 +166,13 @@ public final class PageUpscaler {
     }
 
     private void lookAhead(int current) {
-        if (mStopped || !HomelabSettings.upscalesPages() || HomelabSettings.upscalesOnDevice()) {
+        if (mStopped || !HomelabSettings.upscalesPages()) {
             return;
         }
         startIfNeeded();
+        if (!expectsHomelab()) {
+            return;
+        }
         for (int index = current; index <= current + WaitingPages.AHEAD; index++) {
             if (mAnswers.get(index) == null && !mUnchanged.contains(index) && !mWaiting.contains(index)
                     && !mRunning.containsKey(index)) {
@@ -221,6 +232,10 @@ public final class PageUpscaler {
         mLongSide = DeviceScreen.longSide(app);
         mClient = new CompanionClient();
         mDevice = DeviceUpscaler.get(app);
+        ConnectivityManager networks = app.getSystemService(ConnectivityManager.class);
+        mPresence = new HomelabPresence(() -> mClient.offersSmallModel(HomelabSettings.getSuperResolutionUrl(),
+                HomelabSettings.getPassword()), networks::getActiveNetwork, () -> SimpleHandler.getInstance().post(() ->
+                Toast.makeText(app, R.string.homelab_password_refused, Toast.LENGTH_LONG).show()));
         mWorkers = Executors.newScheduledThreadPool(WORKERS);
         mDecoder = Executors.newSingleThreadExecutor();
     }
@@ -240,7 +255,29 @@ public final class PageUpscaler {
 
     /** Only the homelab is worth waiting for: the device is done with a page before the reader has turned the next. */
     private long millisUntilSettled() {
-        return HomelabSettings.upscalesOnDevice() ? 0 : Math.max(0, mSettledAt - SystemClock.elapsedRealtime());
+        return expectsHomelab() ? Math.max(0, mSettledAt - SystemClock.elapsedRealtime()) : 0;
+    }
+
+    /** Where the next page will probably go; never waits, so it may be wrong until the homelab has been asked. */
+    private boolean expectsHomelab() {
+        switch (HomelabSettings.getPlace()) {
+            case DEVICE:
+                return false;
+            case HOMELAB:
+                return true;
+            default:
+                HomelabPresence.State state = mPresence.current();
+                return !HomelabSettings.getSuperResolutionUrl().isEmpty()
+                        && (state == HomelabPresence.State.HERE || state == HomelabPresence.State.UNKNOWN);
+        }
+    }
+
+    /** Asks the homelab when it is not known whether it is there. Worker thread. */
+    private boolean goesToHomelab() {
+        SrPlace place = HomelabSettings.getPlace();
+        return place == SrPlace.HOMELAB || place == SrPlace.AUTO
+                && !HomelabSettings.getSuperResolutionUrl().isEmpty()
+                && mPresence.ask() == HomelabPresence.State.HERE;
     }
 
     private void upscaleNearest() {
@@ -375,28 +412,20 @@ public final class PageUpscaler {
 
         void upscale() {
             try {
-                Bitmap page = mLookingUp ? settlePage(this, decodeAhead()) : mPage;
+                boolean toHomelab = goesToHomelab();
+                // The device does no work ahead, but the reader may have shown the page while we asked.
+                Bitmap page = mLookingUp ? settlePage(this, toHomelab ? decodeAhead() : null) : mPage;
                 if (page == null) {
                     return;
                 }
-                if (HomelabSettings.upscalesOnDevice()) {
-                    upscaleOnDevice(page);
-                    return;
-                }
-                int scale = HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
-                byte[] pixels;
                 try {
-                    pixels = encodeLossless(page);
+                    if (toHomelab) {
+                        upscaleOnHomelab(page);
+                    } else {
+                        upscaleOnDevice(page);
+                    }
                 } finally {
                     page.recycle();
-                }
-                if (!isWanted(this)) {
-                    return;
-                }
-                byte[] answer = mClient.upscale(HomelabSettings.getSuperResolutionUrl(),
-                        HomelabSettings.getPassword(), pixels, scale);
-                if (keep(this, answer)) {
-                    deliver(this, decode(answer));
                 }
             } catch (IOException e) {
                 Log.w(TAG, "Page " + (mIndex + 1) + " stays as it is: " + e.getMessage());
@@ -405,13 +434,46 @@ public final class PageUpscaler {
             }
         }
 
-        private void upscaleOnDevice(@NonNull Bitmap page) throws IOException {
-            Bitmap doubled;
+        /** In automatic mode this device takes over a page the homelab did not deliver. */
+        private void upscaleOnHomelab(@NonNull Bitmap page) throws IOException {
+            byte[] answer;
             try {
-                doubled = mDevice.upscale(page);
-            } finally {
-                page.recycle();
+                answer = askHomelab(page);
+            } catch (IOException e) {
+                if (!(e instanceof CompanionRefusal)) {
+                    mPresence.lost();
+                }
+                if (HomelabSettings.getPlace() != SrPlace.AUTO || !isWanted(this)) {
+                    throw e;
+                }
+                Log.i(TAG, "Page " + (mIndex + 1) + " is done on the device: " + e.getMessage());
+                upscaleOnDevice(page);
+                return;
             }
+            if (answer != null && keep(this, answer)) {
+                deliver(this, decode(answer));
+            }
+        }
+
+        /** Null when the reader stopped wanting the page before it was sent. */
+        @Nullable
+        private byte[] askHomelab(@NonNull Bitmap page) throws IOException {
+            if (mPresence.ask() == HomelabPresence.State.AWAY) {
+                throw new IOException("the homelab does not answer");
+            }
+            boolean small = HomelabSettings.getModel() == SrModel.SMALL && mPresence.offersSmallModel();
+            int scale = small ? SmallModel.SCALE
+                    : HomelabSettings.getScaleTarget().scaleFor(mLongSide, page.getWidth(), page.getHeight());
+            byte[] pixels = encodeLossless(page);
+            return isWanted(this) ? mClient.upscale(HomelabSettings.getSuperResolutionUrl(),
+                    HomelabSettings.getPassword(), pixels, scale, small ? SrModel.SMALL : SrModel.LARGE) : null;
+        }
+
+        private void upscaleOnDevice(@NonNull Bitmap page) throws IOException {
+            if (!isInView(this)) {
+                return;
+            }
+            Bitmap doubled = mDevice.upscale(page);
             if (isInView(this)) {
                 deliver(this, imageOf(doubled));
             } else {

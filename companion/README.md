@@ -35,8 +35,15 @@ docker compose up -d --build
 docker compose logs sr   # "large model: ... on <your GPU>", "small model: ... on <your GPU>"
 ```
 
-In the app's Homelab settings, enter the super-resolution URL and the same password (app side: #207). The app
-uses plain http only with a LAN address (10.x, 172.16–31.x, 192.168.x), for example `http://192.168.1.10:8790`.
+In the app's Homelab settings, enter the super-resolution URL and the same password (app side: #207). Two more
+settings there decide what the companion gets (#224):
+
+- **Where to upscale.** Automatic uses the companion while `/v1/info` answers and the phone's own small model
+  otherwise; it asks again when the phone changes its network. The other choices are the phone only and the
+  companion only.
+- **Homelab model.** Small or large. With a companion from before the small model the app takes the large one.
+
+The app uses plain http only with a LAN address (10.x, 172.16–31.x, 192.168.x), for example `http://192.168.1.10:8790`.
 A domain name needs https: put the service behind an https reverse proxy and enter `https://<domain>`. Keep
 port 8790 on the LAN or behind WireGuard; never expose it to the internet.
 

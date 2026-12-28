@@ -12,6 +12,8 @@ import static org.junit.Assert.assertTrue;
 
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.homelab.sr.ScaleTarget;
+import com.hippo.ehviewer.homelab.sr.SrModel;
+import com.hippo.ehviewer.homelab.sr.SrPlace;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -35,18 +37,35 @@ public class HomelabSettingsTest {
         assertFalse("off by default", HomelabSettings.upscalesPages());
 
         Settings.putBoolean(HomelabSettings.KEY_SR_ENABLED, true);
+        assertTrue("automatic has this device", HomelabSettings.upscalesPages());
+
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.HOMELAB.value);
         assertFalse("no URL", HomelabSettings.upscalesPages());
 
         Settings.putString(HomelabSettings.KEY_SR_URL, "http://10.0.0.5:8790");
         assertTrue(HomelabSettings.upscalesPages());
-        assertFalse(HomelabSettings.upscalesOnDevice());
 
         Settings.putString(HomelabSettings.KEY_SR_URL, "   ");
         assertFalse("blank URL", HomelabSettings.upscalesPages());
 
-        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.DEVICE.value);
         assertTrue("this device needs no URL", HomelabSettings.upscalesPages());
-        assertTrue(HomelabSettings.upscalesOnDevice());
+    }
+
+    @Test
+    public void placeAndModelAreAutomaticAndSmallUntilChosen() {
+        assertEquals(SrPlace.AUTO, HomelabSettings.getPlace());
+        assertEquals(SrModel.SMALL, HomelabSettings.getModel());
+
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.HOMELAB.value);
+        Settings.putString(HomelabSettings.KEY_SR_MODEL, SrModel.LARGE.value);
+        assertEquals(SrPlace.HOMELAB, HomelabSettings.getPlace());
+        assertEquals(SrModel.LARGE, HomelabSettings.getModel());
+
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, "moon");
+        Settings.putString(HomelabSettings.KEY_SR_MODEL, "huge");
+        assertEquals(SrPlace.AUTO, HomelabSettings.getPlace());
+        assertEquals(SrModel.SMALL, HomelabSettings.getModel());
     }
 
     @Test
@@ -88,6 +107,7 @@ public class HomelabSettingsTest {
     @Test
     public void aStoredUrlThatBreaksTheRuleIsNotUsed() {
         Settings.putBoolean(HomelabSettings.KEY_SR_ENABLED, true);
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.HOMELAB.value);
         Settings.putString(HomelabSettings.KEY_SR_URL, "http://sr.example.com:8790");
 
         assertEquals("", HomelabSettings.getSuperResolutionUrl());

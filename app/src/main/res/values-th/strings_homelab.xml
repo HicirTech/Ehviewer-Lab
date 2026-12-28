@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">ยังไม่ได้ตั้งค่า ใช้ HOMELAB_PASS จากไฟล์ .env ของ companion</string>
     <string name="settings_homelab_sr_enable">ขยายความละเอียดขณะอ่าน</string>
     <string name="settings_homelab_sr_enable_summary">แสดงหน้าฉบับที่คมชัดขึ้น โดยไม่บันทึกไว้</string>
-    <string name="settings_homelab_sr_local">ประมวลผลบนอุปกรณ์นี้</string>
-    <string name="settings_homelab_sr_local_summary">ใช้โมเดลขนาดเล็กบนอุปกรณ์นี้ ไม่ต้องใช้ homelab</string>
+    <string name="settings_homelab_sr_place">ประมวลผลที่ไหน</string>
+    <string name="settings_homelab_sr_place_auto">อัตโนมัติ: ใช้ homelab เมื่อตอบสนอง ไม่เช่นนั้นใช้อุปกรณ์นี้</string>
+    <string name="settings_homelab_sr_place_device">เฉพาะอุปกรณ์นี้ (โมเดลเล็ก)</string>
+    <string name="settings_homelab_sr_place_homelab">เฉพาะ homelab</string>
+    <string name="settings_homelab_sr_model">โมเดลของ homelab</string>
+    <string name="settings_homelab_sr_model_small">เล็ก: เร็ว เหมาะกับหน้าที่คมชัด</string>
+    <string name="settings_homelab_sr_model_large">ใหญ่: ช้า ซ่อมหน้าที่เบลอได้</string>
+    <string name="homelab_password_refused">homelab ปฏิเสธรหัสผ่าน โปรดตรวจสอบในการตั้งค่า Homelab</string>
     <string name="settings_homelab_sr_device_unsupported">ใช้งานไม่ได้: อุปกรณ์ไม่มี OpenGL ES 3.1 หรือรันโมเดลไม่ได้</string>
     <string name="settings_homelab_sr_device_wrong_picture">ใช้งานไม่ได้: ชิปกราฟิกคำนวณภาพผิด</string>
     <string name="settings_homelab_sr_device_too_slow">ใช้งานไม่ได้: อุปกรณ์ใช้เวลาต่อหน้านานเกินไป</string>

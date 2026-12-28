@@ -8,7 +8,11 @@ package com.hippo.ehviewer.homelab.sr;
 
 import androidx.annotation.NonNull;
 
+import com.alibaba.fastjson.JSONException;
+import com.alibaba.fastjson.JSONObject;
+
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Dns;
@@ -27,6 +31,8 @@ final class CompanionClient {
     private static final MediaType PAGE = MediaType.parse("application/octet-stream");
     private static final int CONNECT_TIMEOUT_SECONDS = 3;
     private static final int TRANSFER_TIMEOUT_SECONDS = 30;
+    /** Away from home nothing answers, and the first page waits for this long. */
+    private static final int PRESENCE_TIMEOUT_SECONDS = 2;
 
     private final OkHttpClient mClient;
 
@@ -44,23 +50,57 @@ final class CompanionClient {
                 .build();
     }
 
-    /** The page upscaled {@code scale} times, as image bytes; throws when the companion is unreachable or refuses. */
+    /**
+     * The page upscaled {@code scale} times, as image bytes; throws {@link CompanionRefusal} when the companion
+     * refuses and another IOException when it does not answer.
+     */
     @NonNull
-    byte[] upscale(@NonNull String baseUrl, @NonNull String password, @NonNull byte[] page, int scale)
-            throws IOException {
-        HttpUrl url = HttpUrl.parse(baseUrl + "/v1/upscale");
+    byte[] upscale(@NonNull String baseUrl, @NonNull String password, @NonNull byte[] page, int scale,
+                   @NonNull SrModel model) throws IOException {
+        HttpUrl url = endpoint(baseUrl, "/v1/upscale").newBuilder()
+                .addQueryParameter("scale", Integer.toString(scale))
+                .addQueryParameter("model", model.value)
+                .build();
+        return call(mClient, new Request.Builder().url(url).post(RequestBody.create(PAGE, page)), password);
+    }
+
+    /** Whether the companion has the small model (#223); throws like {@link #upscale}. */
+    boolean offersSmallModel(@NonNull String baseUrl, @NonNull String password) throws IOException {
+        OkHttpClient quick = mClient.newBuilder()
+                .connectTimeout(PRESENCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(PRESENCE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build();
+        byte[] info = call(quick, new Request.Builder().url(endpoint(baseUrl, "/v1/info")), password);
+        try {
+            JSONObject answer = JSONObject.parseObject(new String(info, StandardCharsets.UTF_8));
+            if (answer == null || answer.getString("model") == null) {
+                throw new IOException("not a companion");
+            }
+            JSONObject models = answer.getJSONObject("models");
+            return models != null && models.containsKey(SrModel.SMALL.value);
+        } catch (JSONException e) {
+            // For example the login page of a hotel's Wi-Fi.
+            throw new IOException("not a companion", e);
+        }
+    }
+
+    @NonNull
+    private static HttpUrl endpoint(@NonNull String baseUrl, @NonNull String path) throws IOException {
+        HttpUrl url = HttpUrl.parse(baseUrl + path);
         if (url == null) {
             throw new IOException("not an http(s) URL");
         }
-        Request request = new Request.Builder()
-                .url(url.newBuilder().addQueryParameter("scale", Integer.toString(scale)).build())
-                .header("Authorization", "Bearer " + password)
-                .post(RequestBody.create(PAGE, page))
-                .build();
-        try (Response response = mClient.newCall(request).execute()) {
+        return url;
+    }
+
+    @NonNull
+    private static byte[] call(@NonNull OkHttpClient client, @NonNull Request.Builder request,
+                               @NonNull String password) throws IOException {
+        request.header("Authorization", "Bearer " + password);
+        try (Response response = client.newCall(request.build()).execute()) {
             ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) {
-                throw new IOException("companion answered " + response.code());
+                throw new CompanionRefusal(response.code());
             }
             return body.bytes();
         }

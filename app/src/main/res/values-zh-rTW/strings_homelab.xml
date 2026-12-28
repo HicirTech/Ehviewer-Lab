@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">未設定，填入 companion 的 .env 裡 HOMELAB_PASS 的值</string>
     <string name="settings_homelab_sr_enable">閱讀時超解析度</string>
     <string name="settings_homelab_sr_enable_summary">將頁面換成更清晰的圖，不會儲存</string>
-    <string name="settings_homelab_sr_local">在本機處理</string>
-    <string name="settings_homelab_sr_local_summary">使用本機的小模型，不需要 homelab</string>
+    <string name="settings_homelab_sr_place">處理網路</string>
+    <string name="settings_homelab_sr_place_auto">自動：家用網路在時用 homelab，不在時用手機小模型</string>
+    <string name="settings_homelab_sr_place_device">只用手機小模型</string>
+    <string name="settings_homelab_sr_place_homelab">只用家用網路（homelab）</string>
+    <string name="settings_homelab_sr_model">homelab 使用的模型</string>
+    <string name="settings_homelab_sr_model_small">小模型：快，適合清晰的頁</string>
+    <string name="settings_homelab_sr_model_large">大模型：慢，能修復模糊的頁</string>
+    <string name="homelab_password_refused">homelab 拒絕了密碼，請在 Homelab 設定中檢查</string>
     <string name="settings_homelab_sr_device_unsupported">無法使用：裝置不支援 OpenGL ES 3.1，或無法執行這個模型</string>
     <string name="settings_homelab_sr_device_wrong_picture">無法使用：顯示晶片算出的圖不正確</string>
     <string name="settings_homelab_sr_device_too_slow">無法使用：本機處理一頁太慢</string>
