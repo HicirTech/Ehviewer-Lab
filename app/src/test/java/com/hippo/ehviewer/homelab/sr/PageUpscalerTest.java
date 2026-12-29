@@ -95,7 +95,7 @@ public class PageUpscalerTest {
     }
 
     private PageUpscaler upscaler(long settleMs) {
-        return new PageUpscaler(mReader, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mDevice, mWorkers,
+        return new PageUpscaler(mReader, mResources, new CompanionClient(FakeCompanion.LOOPBACK_DNS), mDevice, mPresence, mWorkers,
                 mDecoder, LONG_SIDE, settleMs);
     }
 
@@ -118,6 +118,14 @@ public class PageUpscalerTest {
             mTrims.incrementAndGet();
         }
     };
+    private volatile IOException mAway;
+    private volatile boolean mSmallModel;
+    private final HomelabPresence mPresence = new HomelabPresence(() -> {
+        if (mAway != null) {
+            throw mAway;
+        }
+        return mSmallModel;
+    }, () -> "network", () -> {});
     private volatile Runnable mOnLookUp = () -> {};
     private final PageUpscaler.Reader mReader = new PageUpscaler.Reader() {
         @Override
@@ -180,7 +188,7 @@ public class PageUpscalerTest {
         assertEquals(Collections.singletonList(7), mDelivered);
         assertEquals(200, mImages.get(0).getWidth());
         assertEquals(320, mImages.get(0).getHeight());
-        assertEquals("/v1/upscale?scale=4", mCompanion.target);
+        assertEquals("/v1/upscale?scale=4&model=large", mCompanion.target);
         assertEquals("Bearer pass-1234", mCompanion.authorization);
     }
 
@@ -211,7 +219,7 @@ public class PageUpscalerTest {
         read(upscaler(), 0, page(LONG_SIDE, 300));
 
         assertTrue(mDelivery.await(30, TimeUnit.SECONDS));
-        assertEquals("/v1/upscale?scale=2", mCompanion.target);
+        assertEquals("/v1/upscale?scale=2&model=large", mCompanion.target);
     }
 
     @Test
@@ -445,7 +453,7 @@ public class PageUpscalerTest {
 
     @Test
     public void onTheDeviceAPageComesBackDoubledWithoutTheHomelab() throws Exception {
-        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.DEVICE.value);
         Settings.putString(HomelabSettings.KEY_SR_URL, "");
         store(50, 1, 2, 3);
         // The clock stands still: the device does not wait for the reader to stop turning.
@@ -463,7 +471,7 @@ public class PageUpscalerTest {
 
     @Test
     public void aPageTheDeviceCannotDoStaysAsItIs() throws Exception {
-        Settings.putBoolean(HomelabSettings.KEY_SR_LOCAL, true);
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.DEVICE.value);
         mDeviceFails = true;
 
         read(upscaler(), 0, page(50, 80));
@@ -472,6 +480,84 @@ public class PageUpscalerTest {
         assertEquals(1, mDeviceRuns.get());
         assertTrue(mDelivered.isEmpty());
         assertEquals(0, mCompanion.requests.get());
+    }
+
+    @Test
+    public void automaticUsesTheHomelabWhileItAnswers() throws Exception {
+        read(upscaler(), 0, page(50, 80));
+        flush();
+
+        assertEquals(1, mCompanion.requests.get());
+        assertEquals(0, mDeviceRuns.get());
+        assertEquals(Collections.singletonList(0), mDelivered);
+    }
+
+    @Test
+    public void automaticUsesTheDeviceAwayFromHomeAndDoesNothingAhead() throws Exception {
+        mAway = new IOException("no answer");
+        store(50, 1, 2, 3);
+        PageUpscaler upscaler = upscaler();
+        upscaler.onCurrentPage(0);
+
+        read(upscaler, 0, page(50, 80));
+        flush();
+
+        assertEquals(0, mCompanion.requests.get());
+        assertEquals(1, mDeviceRuns.get());
+        assertEquals(100, mImages.get(0).getWidth());
+    }
+
+    @Test
+    public void automaticWithoutAUrlUsesTheDevice() throws Exception {
+        Settings.putString(HomelabSettings.KEY_SR_URL, "");
+
+        read(upscaler(), 0, page(50, 80));
+        flush();
+
+        assertEquals(1, mDeviceRuns.get());
+        assertEquals(Collections.singletonList(0), mDelivered);
+    }
+
+    @Test
+    public void inAutomaticTheDeviceTakesOverWhatTheHomelabDoesNotDeliver() throws Exception {
+        mCompanion.status = 503;
+
+        read(upscaler(), 0, page(50, 80));
+        flush();
+
+        assertEquals(1, mCompanion.requests.get());
+        assertEquals(1, mDeviceRuns.get());
+        assertEquals(100, mImages.get(0).getWidth());
+    }
+
+    @Test
+    public void onlyTheHomelabMeansThePageStaysWhenItIsAway() throws Exception {
+        Settings.putString(HomelabSettings.KEY_SR_PLACE, SrPlace.HOMELAB.value);
+        mAway = new IOException("no answer");
+        PageUpscaler upscaler = upscaler();
+
+        read(upscaler, 0, page(50, 80));
+        flush();
+        assertTrue(mDelivered.isEmpty());
+        assertEquals(0, mDeviceRuns.get());
+
+        mAway = null;
+        read(upscaler, 1, page(50, 80));
+        flush();
+        assertEquals("asked again for the next page", Collections.singletonList(1), mDelivered);
+    }
+
+    @Test
+    public void theHomelabGetsTheChosenModelAndTheSmallOneOnlyDoubles() throws Exception {
+        mSmallModel = true;
+        read(upscaler(), 0, page(50, 80));
+        flush();
+        assertEquals("/v1/upscale?scale=2&model=small", mCompanion.target);
+
+        Settings.putString(HomelabSettings.KEY_SR_MODEL, SrModel.LARGE.value);
+        read(upscaler(), 0, page(50, 80));
+        flush();
+        assertEquals("/v1/upscale?scale=4&model=large", mCompanion.target);
     }
 
     @Test

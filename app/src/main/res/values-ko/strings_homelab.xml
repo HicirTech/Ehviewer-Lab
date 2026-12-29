@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">설정 안 됨. companion의 .env에 있는 HOMELAB_PASS 값을 입력하세요</string>
     <string name="settings_homelab_sr_enable">읽는 동안 초해상도</string>
     <string name="settings_homelab_sr_enable_summary">페이지를 더 선명한 이미지로 바꿉니다. 저장되지 않습니다</string>
-    <string name="settings_homelab_sr_local">이 기기에서 처리</string>
-    <string name="settings_homelab_sr_local_summary">이 기기의 작은 모델을 사용합니다. homelab이 필요 없습니다</string>
+    <string name="settings_homelab_sr_place">처리 위치</string>
+    <string name="settings_homelab_sr_place_auto">자동: homelab이 응답하면 homelab, 아니면 이 기기</string>
+    <string name="settings_homelab_sr_place_device">이 기기만 (작은 모델)</string>
+    <string name="settings_homelab_sr_place_homelab">homelab만</string>
+    <string name="settings_homelab_sr_model">homelab 모델</string>
+    <string name="settings_homelab_sr_model_small">작은 모델: 빠름, 선명한 페이지에 적합</string>
+    <string name="settings_homelab_sr_model_large">큰 모델: 느림, 흐린 페이지를 복원</string>
+    <string name="homelab_password_refused">homelab이 비밀번호를 거부했습니다. Homelab 설정에서 확인하세요</string>
     <string name="settings_homelab_sr_device_unsupported">사용할 수 없음: 이 기기는 OpenGL ES 3.1을 지원하지 않거나 모델을 실행할 수 없습니다</string>
     <string name="settings_homelab_sr_device_wrong_picture">사용할 수 없음: GPU의 계산 결과가 올바르지 않습니다</string>
     <string name="settings_homelab_sr_device_too_slow">사용할 수 없음: 이 기기에서는 한 페이지 처리가 너무 오래 걸립니다</string>

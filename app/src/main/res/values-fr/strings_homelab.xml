@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">Non défini. Utilisez HOMELAB_PASS du fichier .env du companion</string>
     <string name="settings_homelab_sr_enable">Super-résolution pendant la lecture</string>
     <string name="settings_homelab_sr_enable_summary">Affiche une copie plus nette de chaque page ; rien n\'est enregistré</string>
-    <string name="settings_homelab_sr_local">Traiter sur cet appareil</string>
-    <string name="settings_homelab_sr_local_summary">Utilise le petit modèle sur cet appareil ; pas besoin du homelab</string>
+    <string name="settings_homelab_sr_place">Où agrandir</string>
+    <string name="settings_homelab_sr_place_auto">Automatique : le homelab s\'il répond, sinon cet appareil</string>
+    <string name="settings_homelab_sr_place_device">Cet appareil seulement (petit modèle)</string>
+    <string name="settings_homelab_sr_place_homelab">Le homelab seulement</string>
+    <string name="settings_homelab_sr_model">Modèle du homelab</string>
+    <string name="settings_homelab_sr_model_small">Petit : rapide, pour les pages nettes</string>
+    <string name="settings_homelab_sr_model_large">Grand : lent, répare les pages floues</string>
+    <string name="homelab_password_refused">Le homelab a refusé le mot de passe. Vérifiez-le dans les réglages Homelab</string>
     <string name="settings_homelab_sr_device_unsupported">Indisponible : l\'appareil n\'a pas OpenGL ES 3.1 ou ne peut pas exécuter le modèle</string>
     <string name="settings_homelab_sr_device_wrong_picture">Indisponible : la puce graphique calcule une image incorrecte</string>
     <string name="settings_homelab_sr_device_too_slow">Indisponible : l\'appareil met trop de temps par page</string>

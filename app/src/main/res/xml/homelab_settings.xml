@@ -20,12 +20,19 @@
         android:summary="@string/settings_homelab_sr_enable_summary"
         app:allowDividerAbove="true" />
 
-    <com.hippo.preference.SwitchPreference
-        android:defaultValue="false"
+    <com.hippo.preference.ListPreference
+        android:defaultValue="auto"
         android:dependency="homelab_sr_enabled"
-        android:key="homelab_sr_local"
-        android:title="@string/settings_homelab_sr_local"
-        android:summary="@string/settings_homelab_sr_local_summary" />
+        android:key="homelab_sr_place"
+        android:title="@string/settings_homelab_sr_place"
+        android:summary="%s" />
+
+    <com.hippo.preference.ListPreference
+        android:defaultValue="small"
+        android:dependency="homelab_sr_enabled"
+        android:key="homelab_sr_model"
+        android:title="@string/settings_homelab_sr_model"
+        android:summary="%s" />
 
     <com.hippo.preference.EditTextDialogPreference
         android:dependency="homelab_sr_enabled"

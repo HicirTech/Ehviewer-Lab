@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">Sin establecer. Usa HOMELAB_PASS del .env del companion</string>
     <string name="settings_homelab_sr_enable">Superresolución al leer</string>
     <string name="settings_homelab_sr_enable_summary">Muestra una copia más nítida de cada página; no se guarda nada</string>
-    <string name="settings_homelab_sr_local">Procesar en este dispositivo</string>
-    <string name="settings_homelab_sr_local_summary">Usa el modelo pequeño en este dispositivo; no hace falta el homelab</string>
+    <string name="settings_homelab_sr_place">Dónde escalar</string>
+    <string name="settings_homelab_sr_place_auto">Automático: el homelab si responde; si no, este dispositivo</string>
+    <string name="settings_homelab_sr_place_device">Solo este dispositivo (modelo pequeño)</string>
+    <string name="settings_homelab_sr_place_homelab">Solo el homelab</string>
+    <string name="settings_homelab_sr_model">Modelo del homelab</string>
+    <string name="settings_homelab_sr_model_small">Pequeño: rápido, para páginas limpias</string>
+    <string name="settings_homelab_sr_model_large">Grande: lento, repara páginas borrosas</string>
+    <string name="homelab_password_refused">El homelab rechazó la contraseña. Revísala en los ajustes de Homelab</string>
     <string name="settings_homelab_sr_device_unsupported">No disponible: el dispositivo no tiene OpenGL ES 3.1 o no puede ejecutar el modelo</string>
     <string name="settings_homelab_sr_device_wrong_picture">No disponible: el chip gráfico calcula una imagen incorrecta</string>
     <string name="settings_homelab_sr_device_too_slow">No disponible: el dispositivo tarda demasiado en cada página</string>

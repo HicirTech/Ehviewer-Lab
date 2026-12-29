@@ -14,8 +14,14 @@
     <string name="settings_homelab_password_unset">Not set. Use HOMELAB_PASS from the .env of the companion</string>
     <string name="settings_homelab_sr_enable">Upscale pages while reading</string>
     <string name="settings_homelab_sr_enable_summary">Shows a sharper copy of each page; nothing is saved</string>
-    <string name="settings_homelab_sr_local">Upscale on this device</string>
-    <string name="settings_homelab_sr_local_summary">Uses the small model on this device; no homelab needed</string>
+    <string name="settings_homelab_sr_place">Where to upscale</string>
+    <string name="settings_homelab_sr_place_auto">Automatic: the homelab when it answers, else this device</string>
+    <string name="settings_homelab_sr_place_device">Only this device (small model)</string>
+    <string name="settings_homelab_sr_place_homelab">Only the homelab</string>
+    <string name="settings_homelab_sr_model">Homelab model</string>
+    <string name="settings_homelab_sr_model_small">Small: quick, best for clean pages</string>
+    <string name="settings_homelab_sr_model_large">Large: slow, repairs blurred pages</string>
+    <string name="homelab_password_refused">The homelab refused the password. Check it in the Homelab settings</string>
     <string name="settings_homelab_sr_device_unsupported">Not available: this device has no OpenGL ES 3.1 or refuses the model</string>
     <string name="settings_homelab_sr_device_wrong_picture">Not available: the graphics chip computes the wrong picture</string>
     <string name="settings_homelab_sr_device_too_slow">Not available: this device takes too long for a page</string>

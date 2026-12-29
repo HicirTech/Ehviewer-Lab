@@ -12,8 +12,14 @@
     <string name="settings_homelab_password_unset">Nicht festgelegt. HOMELAB_PASS aus der .env des Companions eintragen</string>
     <string name="settings_homelab_sr_enable">Seiten beim Lesen hochskalieren</string>
     <string name="settings_homelab_sr_enable_summary">Zeigt eine schärfere Fassung jeder Seite; nichts wird gespeichert</string>
-    <string name="settings_homelab_sr_local">Auf diesem Gerät verarbeiten</string>
-    <string name="settings_homelab_sr_local_summary">Nutzt das kleine Modell auf diesem Gerät; kein Homelab nötig</string>
+    <string name="settings_homelab_sr_place">Wo hochskaliert wird</string>
+    <string name="settings_homelab_sr_place_auto">Automatisch: das Homelab, wenn es antwortet, sonst dieses Gerät</string>
+    <string name="settings_homelab_sr_place_device">Nur dieses Gerät (kleines Modell)</string>
+    <string name="settings_homelab_sr_place_homelab">Nur das Homelab</string>
+    <string name="settings_homelab_sr_model">Modell des Homelabs</string>
+    <string name="settings_homelab_sr_model_small">Klein: schnell, gut für saubere Seiten</string>
+    <string name="settings_homelab_sr_model_large">Groß: langsam, repariert unscharfe Seiten</string>
+    <string name="homelab_password_refused">Das Homelab hat das Passwort abgelehnt. Bitte in den Homelab-Einstellungen prüfen</string>
     <string name="settings_homelab_sr_device_unsupported">Nicht verfügbar: Das Gerät hat kein OpenGL ES 3.1 oder kann das Modell nicht ausführen</string>
     <string name="settings_homelab_sr_device_wrong_picture">Nicht verfügbar: Der Grafikchip berechnet ein falsches Bild</string>
     <string name="settings_homelab_sr_device_too_slow">Nicht verfügbar: Das Gerät braucht zu lange für eine Seite</string>
