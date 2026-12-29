@@ -106,6 +106,8 @@ android {
 //            java.srcDirs += 'src/main/java-gen'
 //        }
 //    }
+    // The small super-resolution model, which the companion runs too (#208).
+    sourceSets.main.assets.srcDirs += '../companion/sr/shaders'
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21

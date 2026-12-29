@@ -20,10 +20,8 @@
         android:summary="@string/settings_homelab_sr_enable_summary"
         app:allowDividerAbove="true" />
 
-    <!-- The device side comes with #208. -->
     <com.hippo.preference.SwitchPreference
         android:defaultValue="false"
-        android:enabled="false"
         android:dependency="homelab_sr_enabled"
         android:key="homelab_sr_local"
         android:title="@string/settings_homelab_sr_local"
