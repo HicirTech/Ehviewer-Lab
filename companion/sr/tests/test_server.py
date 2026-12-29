@@ -9,7 +9,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from app.server import MAX_BODY_BYTES, MIN_PASS_LENGTH, Server, read_password
+from app.server import LARGE, MAX_BODY_BYTES, MIN_PASS_LENGTH, SHADERS_DIR, SMALL, Server, read_password
+from app.small import open_small
 from app.upscale import MODEL, Upscaler, pick_gpu
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
@@ -25,7 +26,7 @@ def png(width, height):
 class GatedUpscaler:
     """Holds the device until released, so a test can fill the queue on purpose."""
 
-    device = "gated"
+    model, scales, device = "gated", (2,), "gated"
 
     def __init__(self):
         self.entered = threading.Event()
@@ -50,7 +51,7 @@ class ReadPasswordTest(unittest.TestCase):
 
 class HangUpTest(unittest.TestCase):
     def setUp(self):
-        self.server = Server(("127.0.0.1", 0), GatedUpscaler(), PASSWORD)
+        self.server = Server(("127.0.0.1", 0), {LARGE: GatedUpscaler()}, PASSWORD)
         self.addCleanup(self.server.server_close)
 
     def handle(self, error):
@@ -77,10 +78,10 @@ class HangUpTest(unittest.TestCase):
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.upscaler = Upscaler(MODELS, pick_gpu())
+        cls.upscalers = {LARGE: Upscaler(MODELS, pick_gpu()), SMALL: open_small(SHADERS_DIR, MODELS)}
 
-    def start(self, upscaler=None, **limits):
-        server = Server(("127.0.0.1", 0), upscaler or self.upscaler, PASSWORD, **limits)
+    def start(self, upscalers=None, **limits):
+        server = Server(("127.0.0.1", 0), upscalers or self.upscalers, PASSWORD, **limits)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -104,14 +105,16 @@ class ServerTest(unittest.TestCase):
         conn.endheaders()
         return conn.getresponse().status
 
-    def test_info_names_the_model_scales_and_device(self):
+    def test_info_describes_both_models_and_the_large_one_as_before(self):
         port = self.start()
 
         status, content_type, body = self.call(port, "GET", "/v1/info")
 
         self.assertEqual(200, status)
         self.assertEqual("application/json", content_type)
-        self.assertEqual({"model": MODEL, "scales": [2, 3, 4], "device": self.upscaler.device}, json.loads(body))
+        large = {"model": MODEL, "scales": [2, 3, 4], "device": self.upscalers[LARGE].device}
+        small = {"model": "artcnn-c4f16", "scales": [2], "device": self.upscalers[SMALL].device}
+        self.assertEqual(large | {"models": {"large": large, "small": small}}, json.loads(body))
 
     def test_requests_without_the_right_password_are_refused(self):
         port = self.start()
@@ -130,10 +133,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual("image/jpeg", content_type)
         self.assertEqual((60, 90), Image.open(io.BytesIO(body)).size)
 
-    def test_scale_must_be_2_3_or_4(self):
+    def test_the_small_model_answers_when_it_is_asked_for(self):
+        port = self.start()
+        page = png(20, 30)
+
+        large, named, small = (self.call(port, "POST", f"/v1/upscale?scale=2{model}", page)
+                               for model in ("", "&model=large", "&model=small"))
+
+        self.assertEqual([200, 200, 200], [large[0], named[0], small[0]])
+        self.assertEqual((40, 60), Image.open(io.BytesIO(small[2])).size)
+        self.assertEqual(large[2], named[2])
+        self.assertNotEqual(large[2], small[2])
+
+    def test_model_and_scale_must_fit_together(self):
         port = self.start()
 
-        for query in ("", "?scale=1", "?scale=5", "?scale=x", "?scale=2&scale=3"):
+        for query in ("", "?scale=1", "?scale=5", "?scale=x", "?scale=2&scale=3", "?scale=2&model=tiny",
+                      "?scale=2&model=small&model=large", "?scale=3&model=small"):
             with self.subTest(query=query):
                 self.assertEqual(400, self.call(port, "POST", f"/v1/upscale{query}", png(4, 4))[0])
 
@@ -163,7 +179,7 @@ class ServerTest(unittest.TestCase):
 
     def test_busy_when_the_queue_is_full(self):
         gated = GatedUpscaler()
-        port = self.start(upscaler=gated, max_queued=1)
+        port = self.start({LARGE: gated, SMALL: self.upscalers[SMALL]}, max_queued=1)
         first = {}
         holder = threading.Thread(
             target=lambda: first.update(status=self.call(port, "POST", "/v1/upscale?scale=2", png(4, 4))[0]))
@@ -171,10 +187,12 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(gated.entered.wait(timeout=30))
 
         second = self.call(port, "POST", "/v1/upscale?scale=2", png(4, 4))[0]
+        small = self.call(port, "POST", "/v1/upscale?scale=2&model=small", png(4, 4))[0]
         gated.release.set()
         holder.join(timeout=30)
 
         self.assertEqual(503, second)
+        self.assertEqual(200, small, "the small model has a queue of its own")
         self.assertEqual(200, first["status"])
 
 

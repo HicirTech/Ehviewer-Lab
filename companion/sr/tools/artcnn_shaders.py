@@ -1,18 +1,20 @@
-"""Writes ArtCNN C4F16_DS as OpenGL ES 3.1 compute shaders into ../shaders/artcnn.
+"""Writes ArtCNN C4F16_DS as OpenGL ES 3.1 compute shaders into ../shaders/artcnn, and for ncnn into ../models.
 
     python artcnn_shaders.py ArtCNN_C4F16_DS.onnx
 
 The model is ONNX/ArtCNN_C4F16_DS.onnx of https://github.com/Artoriuz/ArtCNN (MIT). Needs numpy and Pillow. The app
-(#208) and the companion (#223) run the same files. check-page.png and check-result.png are a small page and what the
+(#208) and the companion (#223) run the same shaders; the companion needs ncnn only without a GPU. check-page.png and check-result.png are a small page and what the
 network makes of it, computed here without a graphics card: whoever runs the shaders compares with them first.
 """
+import struct
 import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-OUT = Path(__file__).resolve().parent.parent / "shaders" / "artcnn"
+SR = Path(__file__).resolve().parent.parent
+OUT = SR / "shaders" / "artcnn"
 LUMA = "vec3(0.299, 0.587, 0.114)"
 FLOAT, INT64 = 1, 7
 
@@ -194,6 +196,33 @@ def network(layers, page):
     return ((plain + (doubled - plain @ luma)[..., None]).clip(0, 1) * 255 + 0.5).astype(np.uint8)
 
 
+def write_ncnn(layers):
+    """Luma in, doubled luma out. Every convolution repeats the edge pixels, as the shaders do."""
+    names = ["luma", "first", "x1", "x2", "x3", "x4", "x5", "sum", "last"]
+    lines = ["Input luma 0 1 luma"]
+    for k, (weights, bias) in enumerate(layers):
+        source = {0: "luma", 1: "first_a", 6: "sum"}.get(k, names[k])
+        target = names[k + 1] if k < 6 else "last"
+        lines.append(f"Padding pad{k} 1 1 {source} {source}_padded 0=1 1=1 2=1 3=1 4=1")
+        lines.append(f"Convolution conv{k} 1 1 {source}_padded {target} 0={len(bias)} 1=3 5=1 6={weights.size}"
+                     + (" 9=1" if 1 <= k <= 4 else ""))
+        if k == 0:
+            lines.append("Split fork 1 2 first first_a first_b")
+        if k == 5:
+            lines.append("BinaryOp add 2 1 x5 first_b sum 0=0")
+    lines.append("PixelShuffle shuffle 1 1 last doubled 0=2")
+    blobs = len({name for line in lines for name in blob_names(line)})
+    (SR / "models" / "artcnn-c4f16.param").write_text(
+        "\n".join(["7767517", f"{len(lines)} {blobs}", *lines]) + "\n", encoding="utf-8", newline="\n")
+    raw = b"".join(struct.pack("<I", 0) + weights.tobytes() + bias.tobytes() for weights, bias in layers)
+    (SR / "models" / "artcnn-c4f16.bin").write_bytes(raw)
+
+
+def blob_names(line):
+    _, _, inputs, outputs, *names = line.split()
+    return names[:int(inputs) + int(outputs)]
+
+
 def main():
     layers = convolutions(sys.argv[1])
     if [w.shape[:2] for w, _ in layers] != [(16, 1)] + [(16, 16)] * 5 + [(4, 16)]:
@@ -204,6 +233,7 @@ def main():
     files.update({f"{k}-body.comp": convolution(*layers[k], relu=True) for k in range(1, 5)})
     for name, text in files.items():
         (OUT / name).write_text(text, encoding="utf-8", newline="\n")
+    write_ncnn(layers)
     page = check_page()
     Image.fromarray(page).save(OUT / "check-page.png")
     Image.fromarray(network(layers, page)).save(OUT / "check-result.png")

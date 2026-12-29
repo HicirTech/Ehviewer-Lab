@@ -1,4 +1,4 @@
-"""HTTP front of the upscaler. Inference runs on one worker thread; nothing is written to disk."""
+"""HTTP front of the upscalers. Each model has one worker thread; nothing is written to disk."""
 import hmac
 import io
 import json
@@ -16,38 +16,55 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from app.upscale import MODEL, SCALES, Upscaler, pick_gpu
+from app.small import open_small
+from app.upscale import Upscaler, pick_gpu
 
 PORT = 8790
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+SR_DIR = Path(__file__).resolve().parent.parent
+MODELS_DIR = SR_DIR / "models"
+SHADERS_DIR = SR_DIR / "shaders" / "artcnn"
+LARGE, SMALL = "large", "small"
 MIN_PASS_LENGTH = 8
 MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_INPUT_PIXELS = 25_000_000
 # Long strips would explode: an 800 x 12000 page at x4 is 154 million pixels.
 MAX_OUTPUT_PIXELS = 40_000_000
-# Requests decoding, waiting for or holding the device; more get 503 so memory stays bounded.
+# Requests of one model decoding, waiting for or holding the device; more get 503 so memory stays bounded.
 MAX_QUEUED = 4
 JPEG_QUALITY = 95
 
 log = logging.getLogger("sr")
 
 
+class Lane:
+    """One model with its worker thread and its queue."""
+
+    def __init__(self, size, upscaler, max_queued):
+        self.size = size
+        self.upscaler = upscaler
+        self.slots = threading.BoundedSemaphore(max_queued)
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"upscale-{size}")
+
+    def describe(self):
+        return {"model": self.upscaler.model, "scales": list(self.upscaler.scales), "device": self.upscaler.device}
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, upscaler, password, max_input_pixels=MAX_INPUT_PIXELS,
+    def __init__(self, address, upscalers, password, max_input_pixels=MAX_INPUT_PIXELS,
                  max_output_pixels=MAX_OUTPUT_PIXELS, max_queued=MAX_QUEUED):
         super().__init__(address, Handler)
-        self.upscaler = upscaler
         self.expected_auth = f"Bearer {password}".encode()
         self.max_input_pixels = max_input_pixels
         self.max_output_pixels = max_output_pixels
-        self.slots = threading.BoundedSemaphore(max_queued)
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="upscale")
+        # A worker for each: a page of the small model does not wait for one of the large model.
+        self.lanes = {size: Lane(size, upscaler, max_queued) for size, upscaler in upscalers.items()}
 
     def server_close(self):
         super().server_close()
-        self.worker.shutdown(cancel_futures=True)
+        for lane in self.lanes.values():
+            lane.worker.shutdown(cancel_futures=True)
 
     def handle_error(self, request, client_address):
         # The app hangs up on pages the reader no longer needs; that is not a server fault.
@@ -65,7 +82,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if urlsplit(self.path).path != "/v1/info":
             return self._fail(HTTPStatus.NOT_FOUND, "unknown path")
-        info = {"model": MODEL, "scales": list(SCALES), "device": self.server.upscaler.device}
+        # The large model at the top level too: that was the whole answer before the small one came (#223).
+        lanes = self.server.lanes
+        info = lanes[LARGE].describe() | {"models": {size: lane.describe() for size, lane in lanes.items()}}
         self._send(HTTPStatus.OK, "application/json", json.dumps(info).encode())
 
     def do_POST(self):
@@ -74,9 +93,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path != "/v1/upscale":
             return self._fail(HTTPStatus.NOT_FOUND, "unknown path")
-        scale = _scale(url.query)
+        query = parse_qs(url.query)
+        lane = self.server.lanes.get(_single(query, "model", LARGE))
+        if lane is None:
+            return self._fail(HTTPStatus.BAD_REQUEST, f"model must be one of {', '.join(self.server.lanes)}")
+        scale = {str(s): s for s in lane.upscaler.scales}.get(_single(query, "scale", None))
         if scale is None:
-            return self._fail(HTTPStatus.BAD_REQUEST, "scale must be one of 2, 3, 4")
+            return self._fail(HTTPStatus.BAD_REQUEST,
+                              f"scale of the {lane.size} model must be one of {', '.join(map(str, lane.upscaler.scales))}")
         body = self._read_body()
         if body is None:
             return
@@ -89,28 +113,28 @@ class Handler(BaseHTTPRequestHandler):
         w, h = image.size
         if w * h > self.server.max_input_pixels or w * h * scale * scale > self.server.max_output_pixels:
             return self._fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "image too large for this scale")
-        if not self.server.slots.acquire(blocking=False):
+        if not lane.slots.acquire(blocking=False):
             return self._fail(HTTPStatus.SERVICE_UNAVAILABLE, "busy", {"Retry-After": "1"})
         try:
-            self._upscale(image, scale)
+            self._upscale(lane, image, scale)
         finally:
-            self.server.slots.release()
+            lane.slots.release()
 
-    def _upscale(self, image, scale):
+    def _upscale(self, lane, image, scale):
         try:
             rgb = np.asarray(image.convert("RGB"))
         except OSError:
             return self._fail(HTTPStatus.BAD_REQUEST, "image cannot be decoded")
         started = time.monotonic()
         try:
-            result = self.server.worker.submit(self.server.upscaler.upscale, rgb, scale).result()
+            result = lane.worker.submit(lane.upscaler.upscale, rgb, scale).result()
         except Exception:
-            log.exception("x%d upscale of %dx%d failed", scale, image.width, image.height)
+            log.exception("%s x%d upscale of %dx%d failed", lane.size, scale, image.width, image.height)
             return self._fail(HTTPStatus.INTERNAL_SERVER_ERROR, "upscale failed")
         inferred = time.monotonic()
         jpeg = io.BytesIO()
         Image.fromarray(result).save(jpeg, "JPEG", quality=JPEG_QUALITY)
-        log.info("x%d %dx%d in %d ms, jpeg %d ms, %d bytes", scale, image.width, image.height,
+        log.info("%s x%d %dx%d in %d ms, jpeg %d ms, %d bytes", lane.size, scale, image.width, image.height,
                  (inferred - started) * 1000, (time.monotonic() - inferred) * 1000, jpeg.tell())
         self._send(HTTPStatus.OK, "image/jpeg", jpeg.getvalue())
 
@@ -147,9 +171,10 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), format % args)
 
 
-def _scale(query):
-    values = parse_qs(query).get("scale", [])
-    return {str(s): s for s in SCALES}.get(values[0]) if len(values) == 1 else None
+def _single(query, name, default):
+    """The parameter's value, `default` without one, and "" for one given twice: that is never a valid value."""
+    values = query.get(name, [default])
+    return values[0] if len(values) == 1 else ""
 
 
 def read_password(environ):
@@ -162,9 +187,11 @@ def read_password(environ):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     password = read_password(os.environ)
-    upscaler = Upscaler(MODELS_DIR, pick_gpu())
-    server = Server(("", PORT), upscaler, password)
-    log.info("%s on %s, listening on %d", MODEL, upscaler.device, PORT)
+    upscalers = {LARGE: Upscaler(MODELS_DIR, pick_gpu()), SMALL: open_small(SHADERS_DIR, MODELS_DIR)}
+    server = Server(("", PORT), upscalers, password)
+    for size, upscaler in upscalers.items():
+        log.info("%s model: %s on %s", size, upscaler.model, upscaler.device)
+    log.info("listening on %d", PORT)
     server.serve_forever()
 
 

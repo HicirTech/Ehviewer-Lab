@@ -1,8 +1,9 @@
 FROM python:3.13-slim-trixie
 
-# Vulkan loader and Mesa's drivers (RADV for AMD, ANV for Intel); without a GPU ncnn runs on the CPU.
+# Mesa's drivers for AMD and Intel: Vulkan for the large model, OpenGL ES through EGL for the small one. Without a
+# GPU both run on the CPU.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers \
+    && apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libegl1 libgles2 libgl1-mesa-dri \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
@@ -10,6 +11,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY models/ models/
+COPY shaders/ shaders/
 COPY app/ app/
 COPY tests/ tests/
 
